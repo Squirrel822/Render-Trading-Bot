@@ -5,6 +5,8 @@ from alpaca.trading.client import TradingClient
 from alpaca.trading.requests import (MarketOrderRequest, TakeProfitRequest,
                                      StopLossRequest, GetOrdersRequest)
 from alpaca.trading.enums import OrderSide, TimeInForce, OrderClass, QueryOrderStatus
+import dashboard
+
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("bot")
@@ -20,6 +22,7 @@ MAX_POSITIONS   = int(os.environ.get("MAX_POSITIONS", "10"))
 SIZE_MULT = {"weak_long": 0.5, "weak_short": 0.5}  # everything else = 1.0
 
 client = TradingClient(API_KEY, SECRET_KEY, paper=True)
+dashboard.init(app, client)
 jobs = queue.Queue()
 seen = {}  # dedup: key -> timestamp
 
@@ -137,7 +140,7 @@ def webhook():
     d = request.get_json(force=True, silent=True) or {}
     if not PASSPHRASE or not hmac.compare_digest(str(d.get("passphrase", "")), PASSPHRASE):
         return jsonify(status="error", message="forbidden"), 403
-    if not TRADING_ENABLED:
+    if not dashboard.state["enabled"]:
         return jsonify(status="disabled"), 200
     try:
         d["ticker"] = str(d["ticker"]).upper().strip()
