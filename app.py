@@ -28,12 +28,17 @@ def webhook():
     side = OrderSide.BUY if data["action"].lower() == "buy" else OrderSide.SELL
     qty = float(data.get("qty", 1))
     
+      symbol = data["ticker"].upper()
+    # Crypto pairs require GTC; stocks use DAY
+    tif = TimeInForce.GTC if "/" in symbol else TimeInForce.DAY
+
     order = MarketOrderRequest(
-        symbol=data["ticker"].upper(),
+        symbol=symbol,
         qty=qty,
         side=side,
-        time_in_force=TimeInForce.DAY
+        time_in_force=tif
     )
+
     
     try:
         submitted_order = client.submit_order(order_data=order)
