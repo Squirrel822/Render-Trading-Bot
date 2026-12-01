@@ -29,8 +29,11 @@ def webhook():
     qty = float(data.get("qty", 1))
     
     symbol = data["ticker"].upper()
-    # Crypto pairs (e.g., BTC/USD) require GTC; stocks use DAY
-    tif = TimeInForce.GTC
+    # Convert TradingView's "BTCUSD" into Alpaca's "BTC/USD" automatically
+    if symbol.endswith("USD") and len(symbol) > 4 and "/" not in symbol:
+        symbol = symbol[:-3] + "/USD"
+
+    tif = TimeInForce.GTC if "/" in symbol else TimeInForce.DAY
 
     order = MarketOrderRequest(
         symbol=symbol,
