@@ -55,7 +55,7 @@ def login_required(f):
 
 
 CSS = """
-:root{--bg:#FFFDD0;--panel:#172131;--line:#25324a;--text:#e8edf5;--mute:#8d9bb0;
+:root{--bg:#101826;--panel:#172131;--line:#25324a;--text:#e8edf5;--mute:#8d9bb0;
 --gain:#2dd4bf;--loss:#ff6b6b;--amber:#f5b942}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
