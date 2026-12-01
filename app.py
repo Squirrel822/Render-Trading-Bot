@@ -130,11 +130,6 @@ def worker():
 threading.Thread(target=worker, daemon=True).start()
 
 
-@app.route("/", methods=["GET"])
-def home():
-    return "Alpaca Webhook Bot is awake!", 200
-
-
 @app.route("/webhook", methods=["POST"])
 def webhook():
     d = request.get_json(force=True, silent=True) or {}
