@@ -90,8 +90,9 @@ def handle_entry(d):
     acct = client.get_account()
     equity = float(acct.equity)
     mult = SIZE_MULT.get(d.get("signal"), 1.0)
-    qty = int(min(equity * RISK_PCT * mult / abs(price - sl),   # risk-based size
-                  equity * MAX_POS_PCT / price))                # concentration cap
+    qty = int(min(equity * RISK_PCT * mult / abs(price - sl),
+                  equity * MAX_POS_PCT / price))
+    qty = int(qty * ai_score.review(d))      # <-- new: AI scales the size
     if qty < 1 or qty * price > float(acct.buying_power):
         log.info("%s: size %s not feasible, skipped", symbol, qty); return
 
