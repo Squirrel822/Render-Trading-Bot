@@ -36,7 +36,7 @@ def webhook():
         symbol=symbol,
         qty=qty,
         side=side,
-        time_in_force=TimeInForce.GTC
+        time_in_force=TimeInForce.IOC
     )
 
 
