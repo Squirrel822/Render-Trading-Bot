@@ -30,7 +30,7 @@ def webhook():
     
     symbol = data["ticker"].upper()
     # Crypto pairs (e.g., BTC/USD) require GTC; stocks use DAY
-    tif = TimeInForce.GTC if "/" in symbol else TimeInForce.DAY
+    tif = TimeInForce.GTC
 
     order = MarketOrderRequest(
         symbol=symbol,
