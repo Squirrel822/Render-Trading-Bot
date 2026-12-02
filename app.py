@@ -27,6 +27,8 @@ dashboard.init(app, client)
 jobs = queue.Queue()
 seen = {}  # dedup: key -> timestamp
 
+CRYPTO = {"BTCUSD", "ETHUSD", "SOLUSD", "LTCUSD"}   # add what you trade
+
 
 def get_position(symbol):
     try:
@@ -57,8 +59,6 @@ def handle_close(d):
         return
     flatten(symbol)
 
-
-CRYPTO = {"BTCUSD", "ETHUSD", "SOLUSD", "LTCUSD"}   # add what you trade
 
 def handle_entry(d):
     log.info("handle_entry v2 running for %s", d.get("ticker"))
@@ -128,29 +128,32 @@ def handle_entry(d):
     order = client.submit_order(MarketOrderRequest(**kwargs))
     log.info("ORDER SUBMITTED %s %s qty=%s id=%s status=%s",
              symbol, d["action"], qty, order.id, order.status)
-    def process(d):
-      log.info("processing %s", d)
-      if d["action"] in ("buy", "sell"):
+
+
+def process(d):
+    log.info("processing %s", d)
+    if d["action"] in ("buy", "sell"):
         handle_entry(d)
-      elif d["action"] in ("close_long", "close_short"):
+    elif d["action"] in ("close_long", "close_short"):
         handle_close(d)
-      else:
+    else:
         log.warning("unknown action %s", d["action"])
 
 
-
 def worker():
-  while True:
-    d = jobs.get()
-    try:
-      process(d)
-    except Exception:
-      log.exception("job failed: %s", d)
-    finally:
-      jobs.task_done()
+    while True:
+        d = jobs.get()
+        try:
+            process(d)
+        except Exception as e:
+            log.error("job failed: %s | %s: %s", d, type(e).__name__, e, exc_info=True)
+        finally:
+            jobs.task_done()
+
 
 _worker_lock = threading.Lock()
 _worker_thread = None
+
 
 def ensure_worker():
     """Start the worker in THIS process if it isn't alive."""
@@ -161,12 +164,14 @@ def ensure_worker():
             _worker_thread.start()
             log.info("worker thread started (pid %s)", os.getpid())
 
+
 ensure_worker()
+
 
 @app.route("/webhook", methods=["POST"])
 def webhook():
     d = request.get_json(force=True, silent=True) or {}
-    if not PASSPHRASE or not hmac.compare_digest(str(d.get("passphrase", "")), PASSPHRASE):
+    if not PASSPHRASE or not hmac.compare_digest(str(d.get("passphrase", "")).encode(), PASSPHRASE.encode()):
         return jsonify(status="error", message="forbidden"), 403
     if not dashboard.state["enabled"]:
         return jsonify(status="disabled"), 200
