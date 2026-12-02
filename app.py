@@ -105,6 +105,8 @@ def process(d):
 
 
 def worker():
+  d = jobs.get()
+  log.info("worker got %s (queue size %d)", d, jobs.qsize())
     while True:
         d = jobs.get()
         try:
