@@ -68,7 +68,18 @@ def handle_entry(d):
     is_long = d["action"] == "buy"
     if is_crypto and not is_long:
         log.info("%s: crypto shorts not supported, skipped", symbol); return
-    # ... keep price/sl/tp checks as they are ...
+
+    # ---- price / stop / target checks ----
+    try:
+        price = float(d["price"])
+        sl = float(d["sl"])
+        tp = float(d["tp"]) if d.get("tp") is not None else None
+    except (KeyError, TypeError, ValueError):
+        log.warning("%s: missing or invalid price/sl, skipped", symbol); return
+    if is_long and not (sl < price and (tp is None or tp > price)):
+        log.warning("%s: bad levels for a long (price %s sl %s tp %s), skipped", symbol, price, sl, tp); return
+    if not is_long and not (sl > price and (tp is None or tp < price)):
+        log.warning("%s: bad levels for a short (price %s sl %s tp %s), skipped", symbol, price, sl, tp); return
 
     if not is_crypto and not client.get_clock().is_open:
         log.info("%s: market closed, skipped", symbol); return
@@ -77,14 +88,33 @@ def handle_entry(d):
     if not asset.tradable or (not is_long and not (asset.shortable and asset.easy_to_borrow)):
         log.info("%s: not tradable/shortable, skipped", symbol); return
 
-    pos = get_position(pos_sym)       # use pos_sym for position calls
-    # ... same as before, but flatten(pos_sym) ...
+    # ---- existing position handling ----
+    pos = get_position(pos_sym)
+    if pos:
+        held_long = float(pos.qty) > 0
+        if held_long == is_long:
+            log.info("%s: already in a position on this side, skipped", symbol); return
+        log.info("%s: opposite position open, flattening first", symbol)
+        flatten(pos_sym)
+    elif len(client.get_all_positions()) >= MAX_POSITIONS:
+        log.info("%s: MAX_POSITIONS (%s) reached, skipped", symbol, MAX_POSITIONS); return
 
-    raw_qty = min(equity * RISK_PCT * mult / abs(price - sl), equity * MAX_POS_PCT / price)
-    qty = round(raw_qty * ai_score.review(d), 6) if is_crypto else int(raw_qty * ai_score.review(d))
+    # ---- sizing ----
+    acct = client.get_account()
+    equity = float(acct.equity)
+    mult = SIZE_MULT.get(str(d.get("signal", "")).lower(), 1.0)
+
+    if d.get("qty"):   # manual override for testing, e.g. "qty":1
+        qty = float(d["qty"]) if is_crypto else int(float(d["qty"]))
+    else:
+        raw_qty = min(equity * RISK_PCT * mult / abs(price - sl), equity * MAX_POS_PCT / price)
+        ai_mult = ai_score.review(d)
+        qty = round(raw_qty * ai_mult, 6) if is_crypto else int(raw_qty * ai_mult)
+
     if qty <= 0 or qty * price > float(acct.buying_power):
         log.info("%s: size %s not feasible, skipped", symbol, qty); return
 
+    # ---- order ----
     kwargs = dict(symbol=symbol, qty=qty,
                   side=OrderSide.BUY if is_long else OrderSide.SELL,
                   time_in_force=TimeInForce.GTC)
@@ -97,7 +127,8 @@ def handle_entry(d):
     order = client.submit_order(MarketOrderRequest(**kwargs))
     log.info("ORDER SUBMITTED %s %s qty=%s id=%s status=%s",
              symbol, d["action"], qty, order.id, order.status)
-def process(d):
+  
+  def process(d):
     log.info("processing %s", d)
     if d["action"] in ("buy", "sell"):
         handle_entry(d)
