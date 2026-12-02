@@ -109,7 +109,6 @@ def worker():
 
     while True:
       d = jobs.get()
-      log.info("worker got %s (queue size %d)", d, jobs.qsize())
         try:
             process(d)
         except Exception:
