@@ -6,6 +6,7 @@ from alpaca.trading.requests import (MarketOrderRequest, TakeProfitRequest,
                                      StopLossRequest, GetOrdersRequest)
 from alpaca.trading.enums import OrderSide, TimeInForce, OrderClass, QueryOrderStatus
 import dashboard
+import ai_score
 
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -57,57 +58,43 @@ def handle_close(d):
     flatten(symbol)
 
 
+CRYPTO = {"BTCUSD", "ETHUSD", "SOLUSD", "LTCUSD"}   # add what you trade
+
 def handle_entry(d):
-    symbol, is_long = d["ticker"], d["action"] == "buy"
-    price = float(d["price"])
-    if d.get("sl") is None:
-        log.warning("%s: no stop in payload, skipped", symbol); return
-    sl = round(float(d["sl"]), 2)
-    tp = round(float(d["tp"]), 2) if d.get("tp") is not None else None
+    raw = d["ticker"]
+    is_crypto = raw in CRYPTO or "/" in raw
+    symbol = raw if "/" in raw or not is_crypto else raw[:-3] + "/" + raw[-3:]
+    pos_sym = symbol.replace("/", "")
+    is_long = d["action"] == "buy"
+    if is_crypto and not is_long:
+        log.info("%s: crypto shorts not supported, skipped", symbol); return
+    # ... keep price/sl/tp checks as they are ...
 
-    # stop/target must be on the correct side of price
-    if (is_long and sl >= price) or (not is_long and sl <= price):
-        log.warning("%s: stop %.2f on wrong side of price %.2f", symbol, sl, price); return
-    if tp is not None and ((is_long and tp <= price) or (not is_long and tp >= price)):
-        tp = None
-
-    if not client.get_clock().is_open:
+    if not is_crypto and not client.get_clock().is_open:
         log.info("%s: market closed, skipped", symbol); return
 
     asset = client.get_asset(symbol)
     if not asset.tradable or (not is_long and not (asset.shortable and asset.easy_to_borrow)):
         log.info("%s: not tradable/shortable, skipped", symbol); return
 
-    pos = get_position(symbol)
-    if pos:
-        if (float(pos.qty) > 0) == is_long:
-            log.info("%s: already in this direction, skipped", symbol); return
-        flatten(symbol)  # opposite signal: reverse
+    pos = get_position(pos_sym)       # use pos_sym for position calls
+    # ... same as before, but flatten(pos_sym) ...
 
-    if len(client.get_all_positions()) >= MAX_POSITIONS:
-        log.info("%s: max positions reached, skipped", symbol); return
-
-    acct = client.get_account()
-    equity = float(acct.equity)
-    mult = SIZE_MULT.get(d.get("signal"), 1.0)
-    qty = int(min(equity * RISK_PCT * mult / abs(price - sl),
-                  equity * MAX_POS_PCT / price))
-    qty = int(qty * ai_score.review(d))      # <-- new: AI scales the size
-    if qty < 1 or qty * price > float(acct.buying_power):
+    raw_qty = min(equity * RISK_PCT * mult / abs(price - sl), equity * MAX_POS_PCT / price)
+    qty = round(raw_qty * ai_score.review(d), 6) if is_crypto else int(raw_qty * ai_score.review(d))
+    if qty <= 0 or qty * price > float(acct.buying_power):
         log.info("%s: size %s not feasible, skipped", symbol, qty); return
 
     kwargs = dict(symbol=symbol, qty=qty,
                   side=OrderSide.BUY if is_long else OrderSide.SELL,
-                  time_in_force=TimeInForce.GTC,
-                  stop_loss=StopLossRequest(stop_price=sl))
-    if tp is not None:
-        kwargs.update(order_class=OrderClass.BRACKET, take_profit=TakeProfitRequest(limit_price=tp))
-    else:
-        kwargs.update(order_class=OrderClass.OTO)
+                  time_in_force=TimeInForce.GTC)
+    if not is_crypto:
+        kwargs["stop_loss"] = StopLossRequest(stop_price=sl)
+        if tp is not None:
+            kwargs.update(order_class=OrderClass.BRACKET, take_profit=TakeProfitRequest(limit_price=tp))
+        else:
+            kwargs.update(order_class=OrderClass.OTO)
     order = client.submit_order(MarketOrderRequest(**kwargs))
-    log.info("ORDER %s %s x%d sl=%s tp=%s id=%s", d["action"], symbol, qty, sl, tp, order.id)
-
-
 def process(d):
     if d["action"] in ("buy", "sell"):
         handle_entry(d)
