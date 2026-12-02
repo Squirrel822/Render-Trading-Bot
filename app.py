@@ -95,7 +95,10 @@ def handle_entry(d):
         else:
             kwargs.update(order_class=OrderClass.OTO)
     order = client.submit_order(MarketOrderRequest(**kwargs))
+    log.info("ORDER SUBMITTED %s %s qty=%s id=%s status=%s",
+             symbol, d["action"], qty, order.id, order.status)
 def process(d):
+    log.info("processing %s", d)
     if d["action"] in ("buy", "sell"):
         handle_entry(d)
     elif d["action"] in ("close_long", "close_short"):
@@ -152,5 +155,6 @@ def webhook():
     seen[key] = now
 
     log.info("queued %s", d)
+    ensure_worker()
     jobs.put(d)
     return jsonify(status="queued"), 200
