@@ -61,6 +61,7 @@ def handle_close(d):
 CRYPTO = {"BTCUSD", "ETHUSD", "SOLUSD", "LTCUSD"}   # add what you trade
 
 def handle_entry(d):
+    log.info("handle_entry v2 running for %s", d.get("ticker"))
     raw = d["ticker"]
     is_crypto = raw in CRYPTO or "/" in raw
     symbol = raw if "/" in raw or not is_crypto else raw[:-3] + "/" + raw[-3:]
