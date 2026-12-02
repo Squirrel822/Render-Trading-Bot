@@ -106,15 +106,14 @@ def process(d):
 
 
 def worker():
-
-    while True:
-      d = jobs.get()
-        try:
-            process(d)
-        except Exception:
-            log.exception("job failed: %s", d)
-        finally:
-            jobs.task_done()
+  while True:
+    d = jobs.get()
+    try:
+      process(d)
+    except Exception:
+      log.exception("job failed: %s", d)
+    finally:
+      jobs.task_done()
 
 
 threading.Thread(target=worker, daemon=True).start()
