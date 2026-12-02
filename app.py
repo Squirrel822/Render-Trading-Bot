@@ -6,7 +6,7 @@ from alpaca.trading.requests import (MarketOrderRequest, TakeProfitRequest,
                                      StopLossRequest, GetOrdersRequest)
 from alpaca.trading.enums import OrderSide, TimeInForce, OrderClass, QueryOrderStatus
 import dashboard
-# import ai_score
+import ai_score
 
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -24,7 +24,7 @@ SIZE_MULT = {"weak_long": 0.5, "weak_short": 0.5}  # everything else = 1.0
 
 client = TradingClient(API_KEY, SECRET_KEY, paper=True)
 dashboard.init(app, client)
-jobs = queue.Queue()
+job_lock = threading.Lock()   # one job at a time
 seen = {}  # dedup: key -> timestamp
 
 CRYPTO = {"BTCUSD", "ETHUSD", "SOLUSD", "LTCUSD"}   # add what you trade
@@ -140,32 +140,17 @@ def process(d):
         log.warning("unknown action %s", d["action"])
 
 
-def worker():
-    while True:
-        d = jobs.get()
+def run_job(d):
+    with job_lock:
         try:
             process(d)
         except Exception as e:
             log.error("job failed: %s | %s: %s", d, type(e).__name__, e, exc_info=True)
-        finally:
-            jobs.task_done()
 
 
-_worker_lock = threading.Lock()
-_worker_thread = None
-
-
-def ensure_worker():
-    """Start the worker in THIS process if it isn't alive."""
-    global _worker_thread
-    with _worker_lock:
-        if _worker_thread is None or not _worker_thread.is_alive():
-            _worker_thread = threading.Thread(target=worker, daemon=True, name="bot-worker")
-            _worker_thread.start()
-            log.info("worker thread started (pid %s)", os.getpid())
-
-
-ensure_worker()
+def submit_job(d):
+    """Run the job in its own thread (no shared queue, nothing created at import time)."""
+    threading.Thread(target=run_job, args=(d,), daemon=True, name="bot-job").start()
 
 
 @app.route("/webhook", methods=["POST"])
@@ -191,6 +176,5 @@ def webhook():
     seen[key] = now
 
     log.info("queued %s", d)
-    ensure_worker()
-    jobs.put(d)
+    submit_job(d)
     return jsonify(status="queued"), 200
