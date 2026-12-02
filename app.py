@@ -104,11 +104,12 @@ def process(d):
         log.warning("unknown action %s", d["action"])
 
 
+
 def worker():
-  d = jobs.get()
-  log.info("worker got %s (queue size %d)", d, jobs.qsize())
+
     while True:
-        d = jobs.get()
+      d = jobs.get()
+      log.info("worker got %s (queue size %d)", d, jobs.qsize())
         try:
             process(d)
         except Exception:
