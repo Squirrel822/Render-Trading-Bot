@@ -115,9 +115,19 @@ def worker():
     finally:
       jobs.task_done()
 
+_worker_lock = threading.Lock()
+_worker_thread = None
 
-threading.Thread(target=worker, daemon=True).start()
+def ensure_worker():
+    """Start the worker in THIS process if it isn't alive."""
+    global _worker_thread
+    with _worker_lock:
+        if _worker_thread is None or not _worker_thread.is_alive():
+            _worker_thread = threading.Thread(target=worker, daemon=True, name="bot-worker")
+            _worker_thread.start()
+            log.info("worker thread started (pid %s)", os.getpid())
 
+ensure_worker()
 
 @app.route("/webhook", methods=["POST"])
 def webhook():
