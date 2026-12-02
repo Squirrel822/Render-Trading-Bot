@@ -127,14 +127,13 @@ def handle_entry(d):
     order = client.submit_order(MarketOrderRequest(**kwargs))
     log.info("ORDER SUBMITTED %s %s qty=%s id=%s status=%s",
              symbol, d["action"], qty, order.id, order.status)
-  
-  def process(d):
-    log.info("processing %s", d)
-    if d["action"] in ("buy", "sell"):
+    def process(d):
+      log.info("processing %s", d)
+      if d["action"] in ("buy", "sell"):
         handle_entry(d)
-    elif d["action"] in ("close_long", "close_short"):
+      elif d["action"] in ("close_long", "close_short"):
         handle_close(d)
-    else:
+      else:
         log.warning("unknown action %s", d["action"])
 
 
