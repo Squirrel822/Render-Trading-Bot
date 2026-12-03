@@ -3,8 +3,11 @@
 Asks Google Gemini (free tier) how closely a signal's chart matches the consolidation rules,
 on a 0.1 to 10 scale, and turns that into a position-size multiplier (score 7 -> 70% of normal size).
 Only price shape is judged. No news, no account data is sent.
+
+Every decision is also recorded in `decisions` so the dashboard can show what the AI decided.
 """
 import os, json, time, logging
+from collections import deque
 from datetime import datetime, timedelta, timezone
 import requests
 from alpaca.data.historical import StockHistoricalDataClient
@@ -22,6 +25,44 @@ FALLBACK   = float(os.environ.get("AI_FALLBACK_MULT", "0.5"))  # size used if th
 BARS       = 90                                                # bars of history sent to the AI
 
 _data = StockHistoricalDataClient(os.environ.get("ALPACA_API_KEY"), os.environ.get("ALPACA_SECRET_KEY"))
+
+# ---- decision history (shown on the dashboard; lives in memory, resets on restart) ----
+decisions = deque(maxlen=50)
+_recs = {}
+
+
+def _key(d):
+    return f'{d.get("ticker")}|{d.get("action")}|{d.get("bar_time")}'
+
+
+def record(d, **kw):
+    """Add one AI decision to the history."""
+    rec = dict(t=datetime.now(timezone.utc).strftime("%b %d %H:%M:%S"),
+               sym=d.get("ticker", ""),
+               side="LONG" if d.get("action") == "buy" else "SHORT",
+               signal=d.get("signal", ""), mode=MODE,
+               score=None, mult=None, applied=False, reason="", error="",
+               qty=None, result="pending")
+    rec.update(kw)
+    decisions.appendleft(rec)
+    _recs[_key(d)] = rec
+    if len(_recs) > 100:
+        _recs.pop(next(iter(_recs)))
+    return rec
+
+
+def note(d, **kw):
+    """Update an existing decision (share count, final result)."""
+    rec = _recs.get(_key(d))
+    if rec:
+        rec.update(kw)
+
+
+def info():
+    """One-line description of the AI settings, for the dashboard."""
+    return (f"Mode: {MODE} · Model: {MODEL} · Gemini key: {'set' if GEMINI_KEY else 'MISSING'}"
+            f" · Min score: {MIN_SCORE:g} · Fallback size: x{FALLBACK:g}")
+
 
 SYSTEM = """You grade chart setups for a rules-based trading system. Judge ONLY the price shape. Ignore news, fundamentals and your opinion of the company.
 LONG pattern: a clear prior DOWNTREND (ideally steeper just before the box), then a tight sideways CONSOLIDATION (roughly flat top and bottom, several touches, price stays inside the range), then a bar breaking up out of it.
@@ -85,6 +126,8 @@ def _ask(prompt):
 def review(d):
     """Returns the size multiplier (0 to 1) to apply to the rule-based share count."""
     if MODE == "off" or not GEMINI_KEY:
+        record(d, mult=1.0, applied=False,
+               reason="AI is switched off (AI_MODE=off)" if MODE == "off" else "No GEMINI_API_KEY set on the server")
         return 1.0
     sym = d["ticker"]
     try:
@@ -94,9 +137,13 @@ def review(d):
         score, why = _ask(_prompt(d, bars))
         score = min(max(score, 0.1), 10.0)
     except Exception as e:
-        log.warning("AI %s: failed (%s), using x%.2f", sym, e, FALLBACK if MODE == "live" else 1.0)
-        return FALLBACK if MODE == "live" else 1.0
+        fb = FALLBACK if MODE == "live" else 1.0
+        log.warning("AI %s: failed (%s), using x%.2f", sym, e, fb)
+        record(d, mult=fb, applied=(MODE == "live"), error=str(e)[:160],
+               reason="AI call failed, so the fallback size was used")
+        return fb
     mult = 0.0 if score < MIN_SCORE else score / 10.0
-    note = "" if MODE == "live" else " (shadow, not applied)"
-    log.info("AI %s %s: score %.1f/10 -> x%.2f%s | %s", sym, d["action"], score, mult, note, why)
+    tag = "" if MODE == "live" else " (shadow, not applied)"
+    log.info("AI %s %s: score %.1f/10 -> x%.2f%s | %s", sym, d["action"], score, mult, tag, why)
+    record(d, score=score, mult=mult, applied=(MODE == "live"), reason=why)
     return mult if MODE == "live" else 1.0
