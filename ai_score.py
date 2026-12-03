@@ -23,6 +23,8 @@ MODE       = os.environ.get("AI_MODE", "live").lower()        # live = apply it,
 MIN_SCORE  = float(os.environ.get("AI_MIN_SCORE", "0"))        # scores below this skip the trade (0 = never skip)
 FALLBACK   = float(os.environ.get("AI_FALLBACK_MULT", "0.5"))  # size used if the AI call fails
 BARS       = 90                                                # bars of history sent to the AI
+TIMEOUT    = float(os.environ.get("AI_TIMEOUT", "30"))        # seconds to wait for Gemini
+THINKING   = os.environ.get("AI_THINKING", "low").lower()     # Gemini thinking level: low = fast. Empty = model default
 
 _data = StockHistoricalDataClient(os.environ.get("ALPACA_API_KEY"), os.environ.get("ALPACA_SECRET_KEY"))
 
@@ -61,7 +63,8 @@ def note(d, **kw):
 def info():
     """One-line description of the AI settings, for the dashboard."""
     return (f"Mode: {MODE} · Model: {MODEL} · Gemini key: {'set' if GEMINI_KEY else 'MISSING'}"
-            f" · Min score: {MIN_SCORE:g} · Fallback size: x{FALLBACK:g}")
+            f" · Min score: {MIN_SCORE:g} · Fallback size: x{FALLBACK:g}"
+            f" · Thinking: {THINKING or 'default'} · Timeout: {TIMEOUT:g}s")
 
 
 SYSTEM = """You grade chart setups for a rules-based trading system. Judge ONLY the price shape. Ignore news, fundamentals and your opinion of the company.
@@ -86,11 +89,25 @@ def _tf(tf):
 
 
 def _bars(symbol, tf):
+    """Daily/intraday bars for the AI. Tries the free IEX feed first; if that returns too few bars
+    (thinly traded tickers), retries with the SIP feed using data at least 16 minutes old."""
     frame, mins = _tf(tf)
     days = int(BARS * mins / 390 * 1.5) + 4
-    req = StockBarsRequest(symbol_or_symbols=symbol, timeframe=frame, feed=DataFeed.IEX,
-                           start=datetime.now(timezone.utc) - timedelta(days=days))
-    return _data.get_stock_bars(req).data.get(symbol, [])[-BARS:]
+    now = datetime.now(timezone.utc)
+    start = now - timedelta(days=days)
+    bars = []
+    for feed, end in ((DataFeed.IEX, None), (DataFeed.SIP, now - timedelta(minutes=16))):
+        try:
+            kw = dict(symbol_or_symbols=symbol, timeframe=frame, feed=feed, start=start)
+            if end is not None:
+                kw["end"] = end
+            bars = _data.get_stock_bars(StockBarsRequest(**kw)).data.get(symbol, [])
+        except Exception as e:
+            log.info("AI %s: %s bars request failed (%s)", symbol, feed.value, e)
+            bars = []
+        if len(bars) >= 20:
+            break
+    return bars[-BARS:]
 
 
 def _prompt(d, bars):
@@ -110,8 +127,10 @@ def _ask(prompt):
     body = {"systemInstruction": {"parts": [{"text": SYSTEM}]},
             "contents": [{"role": "user", "parts": [{"text": prompt}]}],
             "generationConfig": {"temperature": 0, "responseMimeType": "application/json"}}
+    if THINKING:
+        body["generationConfig"]["thinkingConfig"] = {"thinkingLevel": THINKING}
     for attempt in (1, 2):
-        r = requests.post(url, headers={"x-goog-api-key": GEMINI_KEY}, json=body, timeout=20)
+        r = requests.post(url, headers={"x-goog-api-key": GEMINI_KEY}, json=body, timeout=TIMEOUT)
         if r.status_code == 429 and attempt == 1:  # free-tier rate limit: wait once and retry
             time.sleep(8)
             continue
@@ -133,7 +152,7 @@ def review(d):
     try:
         bars = _bars(sym, d.get("tf", "D"))
         if len(bars) < 20:
-            raise ValueError("not enough price history")
+            raise ValueError(f"only {len(bars)} bars found for {sym} on timeframe {d.get('tf', 'D')}, need 20")
         score, why = _ask(_prompt(d, bars))
         score = min(max(score, 0.1), 10.0)
     except Exception as e:
