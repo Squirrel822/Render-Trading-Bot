@@ -107,12 +107,16 @@ def handle_entry(d):
 
     if d.get("qty"):   # manual override for testing, e.g. "qty":1
         qty = float(d["qty"]) if is_crypto else int(float(d["qty"]))
+        ai_score.record(d, mode="skipped", mult=1.0, applied=False,
+                        reason="Manual qty in the alert message, so the AI step was not used")
     else:
         raw_qty = min(equity * RISK_PCT * mult / abs(price - sl), equity * MAX_POS_PCT / price)
         ai_mult = ai_score.review(d)
         qty = round(raw_qty * ai_mult, 6) if is_crypto else int(raw_qty * ai_mult)
 
+    ai_score.note(d, qty=qty)
     if qty <= 0 or qty * price > float(acct.buying_power):
+        ai_score.note(d, result="skipped: size not feasible")
         log.info("%s: size %s not feasible, skipped", symbol, qty); return
 
     # ---- order ----
@@ -126,6 +130,7 @@ def handle_entry(d):
         else:
             kwargs.update(order_class=OrderClass.OTO)
     order = client.submit_order(MarketOrderRequest(**kwargs))
+    ai_score.note(d, result="order submitted")
     log.info("ORDER SUBMITTED %s %s qty=%s id=%s status=%s",
              symbol, d["action"], qty, order.id, order.status)
 
@@ -145,6 +150,7 @@ def run_job(d):
         try:
             process(d)
         except Exception as e:
+            ai_score.note(d, result="failed: " + type(e).__name__)
             log.error("job failed: %s | %s: %s", d, type(e).__name__, e, exc_info=True)
 
 
