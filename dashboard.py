@@ -10,6 +10,7 @@ from functools import wraps
 from flask import request, session, redirect, url_for, render_template_string
 from alpaca.trading.requests import GetOrdersRequest
 from alpaca.trading.enums import QueryOrderStatus
+import ai_score
 
 log = logging.getLogger("bot")
 
@@ -87,6 +88,9 @@ tr:last-child td{border-bottom:0}
 .feed div{padding:4px 0;border-bottom:1px solid var(--line)}
 .feed time{color:var(--mute);margin-right:10px}
 .feed .WARNING{color:var(--amber)}.feed .ERROR{color:var(--loss)}
+.aiinfo{color:var(--mute);font-size:13px;margin-bottom:10px}
+.why{white-space:normal;color:var(--mute);font-size:13px;padding-top:0}
+.ai tr.main td{border-bottom:0;padding-bottom:2px}
 button,input{font:inherit;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--text);padding:9px 14px}
 button{cursor:pointer}button:hover{border-color:var(--amber)}
 button:focus-visible,input:focus-visible{outline:2px solid var(--amber);outline-offset:2px}
@@ -146,6 +150,19 @@ DASH = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 </table></div>{% else %}<div class="empty">No open positions. The next signal will show up here.</div>{% endif %}
 </section>
 
+<section class="panel"><h2>AI decisions</h2>
+<div class="aiinfo">{{ ai_info }}</div>
+{% if ai %}<div class="scroll"><table class="ai">
+<tr><th>Time (UTC)</th><th>Symbol</th><th>Side</th><th>AI score</th><th>Size</th><th>Shares</th><th>Result</th></tr>
+{% for a in ai %}<tr class="main"><td class="mute">{{ a.t }}</td><td><b>{{ a.sym }}</b></td><td>{{ a.side }}</td>
+<td class="{{ 'up' if a.score is not none and a.score >= 7 else ('dn' if a.score is not none and a.score < 4 else '') }}">{% if a.score is not none %}{{ '%.1f'|format(a.score) }} / 10{% else %}–{% endif %}</td>
+<td>{% if a.mult is not none %}x{{ '%.2f'|format(a.mult) }}{% if not a.applied %} <span class="mute">(not applied)</span>{% endif %}{% else %}–{% endif %}</td>
+<td>{{ a.qty if a.qty is not none else '–' }}</td>
+<td>{{ a.result }}</td></tr>
+<tr><td colspan="7" class="why">{{ a.reason }}{% if a.error %} · error: {{ a.error }}{% endif %}</td></tr>{% endfor %}
+</table></div>{% else %}<div class="empty">No AI decisions yet. One appears here each time an entry signal arrives.</div>{% endif %}
+</section>
+
 <section class="panel"><h2>Recent orders</h2>
 {% if orders %}<div class="scroll"><table>
 <tr><th>Time (UTC)</th><th>Symbol</th><th>Side</th><th>Shares</th><th>Status</th></tr>
@@ -157,7 +174,7 @@ DASH = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 <div class="feed">{% for t, lvl, msg in events %}<div class="{{ lvl }}"><time>{{ t }}</time>{{ msg }}</div>
 {% else %}<div class="empty">Nothing yet. Activity appears here when an alert arrives.</div>{% endfor %}</div>
 </section>
-<div class="mute">This page refreshes every 30 seconds.</div>
+<div class="mute">This page refreshes every 30 seconds. AI decisions are kept in memory and clear when the service restarts.</div>
 </div></body></html>"""
 
 
@@ -235,4 +252,5 @@ def init(app, client):
         except Exception as e:
             err = str(e)
         return render_template_string(DASH, css=CSS, acct=acct, positions=positions, orders=orders,
-                                      err=err, enabled=state["enabled"], events=list(events))
+                                      err=err, enabled=state["enabled"], events=list(events),
+                                      ai=list(ai_score.decisions), ai_info=ai_score.info())
