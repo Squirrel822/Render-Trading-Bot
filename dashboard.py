@@ -11,6 +11,8 @@ from flask import request, session, redirect, url_for, render_template_string
 from alpaca.trading.requests import GetOrdersRequest
 from alpaca.trading.enums import QueryOrderStatus
 import ai_score
+import notify
+import webpush
 
 log = logging.getLogger("bot")
 
@@ -103,6 +105,9 @@ button.main{background:var(--amber);color:#1b1405;border-color:var(--amber);font
 
 LOGIN = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">
+<link rel="manifest" href="/manifest.webmanifest"><link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta name="theme-color" content="#101826"><meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="BAO Bot">
 <title>Sign in</title><style>{{ css|safe }}</style></head><body>
 <div class="login"><form method="post">
 <h1><span>三只松鼠</span> BAO Bot</h1>
@@ -115,7 +120,10 @@ LOGIN = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 
 DASH = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">
-<meta http-equiv="refresh" content="30"><title>BAO Bot</title><style>{{ css|safe }}</style></head><body>
+<link rel="manifest" href="/manifest.webmanifest"><link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta name="theme-color" content="#101826"><meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="BAO Bot">
+<script>window.__busy=false;setTimeout(function(){if(!window.__busy){location.reload();}},30000);</script><title>BAO Bot</title><style>{{ css|safe }}</style></head><body>
 <div class="wrap">
 <header>
   <h1><span>三只松鼠</span> BAO Bot</h1>
@@ -170,6 +178,81 @@ DASH = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 </table></div>{% else %}<div class="empty">No orders yet.</div>{% endif %}
 </section>
 
+<section class="panel"><h2>Phone notifications</h2>
+<div class="aiinfo">{{ nt.text }}{% if nt.push_text %} · {{ nt.push_text }}{% endif %}</div>
+{% if nt.configured %}
+<div class="row">
+  <form method="post" action="/notify"><input type="hidden" name="mode" value="all"><button class="{{ 'main' if nt.mode == 'all' else '' }}">All events</button></form>
+  <form method="post" action="/notify"><input type="hidden" name="mode" value="errors"><button class="{{ 'main' if nt.mode == 'errors' else '' }}">Problems only</button></form>
+  <form method="post" action="/notify"><input type="hidden" name="mode" value="off"><button class="{{ 'main' if nt.mode == 'off' else '' }}">Off</button></form>
+</div>
+<div class="row" style="margin-top:10px">
+  <form method="post" action="/notify"><input type="hidden" name="mute" value="1"><button>Mute 1 h</button></form>
+  <form method="post" action="/notify"><input type="hidden" name="mute" value="4"><button>Mute 4 h</button></form>
+  <form method="post" action="/notify"><input type="hidden" name="mute" value="0"><button>Unmute</button></form>
+  <form method="post" action="/notify"><input type="hidden" name="test" value="1"><button>Send test</button></form>
+</div>
+{% endif %}
+{% if nt.push_ready %}
+<div class="row" style="margin-top:12px"><button id="pushbtn" type="button">Enable on this phone</button><span id="pushmsg" class="mute"></span></div>
+<script>
+(function(){
+  var KEY = "{{ push_key }}";
+  var btn = document.getElementById('pushbtn'), msg = document.getElementById('pushmsg');
+  if (!btn) { return; }
+  function say(t) { msg.textContent = t || ''; }
+  if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) {
+    btn.style.display = 'none';
+    say('This browser cannot receive push. On an iPhone, open the dashboard from its Home Screen icon (iOS 16.4 or newer).');
+    return;
+  }
+  function b64(s) {
+    var p = '='.repeat((4 - s.length % 4) % 4), b = (s + p).replace(/-/g, '+').replace(/_/g, '/');
+    var r = atob(b), a = new Uint8Array(r.length);
+    for (var i = 0; i < r.length; i++) { a[i] = r.charCodeAt(i); }
+    return a;
+  }
+  function post(url, body) {
+    return fetch(url, {method: 'POST', headers: {'Content-Type': 'application/json'}, credentials: 'same-origin', body: JSON.stringify(body)});
+  }
+  async function refresh() {
+    var reg = await navigator.serviceWorker.ready;
+    var sub = await reg.pushManager.getSubscription();
+    if (sub && Notification.permission === 'granted') {
+      await post('/push/subscribe', sub.toJSON());
+      btn.textContent = 'Turn off on this phone'; btn.dataset.on = '1'; say('On for this phone.');
+    } else {
+      btn.textContent = 'Enable on this phone'; btn.dataset.on = '0';
+      say(Notification.permission === 'denied' ? 'Blocked in your phone settings for this app.' : '');
+    }
+  }
+  btn.addEventListener('click', async function() {
+    window.__busy = true;
+    try {
+      if (btn.dataset.on === '1') {
+        var reg0 = await navigator.serviceWorker.ready;
+        var old = await reg0.pushManager.getSubscription();
+        if (old) { await post('/push/unsubscribe', {endpoint: old.endpoint}); await old.unsubscribe(); }
+        await refresh();
+      } else {
+        var perm = await Notification.requestPermission();
+        if (perm !== 'granted') { say('Permission was not granted.'); return; }
+        var reg = await navigator.serviceWorker.ready;
+        var sub = await reg.pushManager.subscribe({userVisibleOnly: true, applicationServerKey: b64(KEY)});
+        await post('/push/subscribe', sub.toJSON());
+        await refresh();
+      }
+    } catch (e) { say('Problem: ' + e); }
+    finally { window.__busy = false; }
+  });
+  navigator.serviceWorker.register('/sw.js').then(refresh).catch(function(e) { say('Setup problem: ' + e); });
+})();
+</script>
+{% else %}
+<div class="row" style="margin-top:12px"><a href="/push/setup"><button type="button">Set up app push</button></a></div>
+{% endif %}
+</section>
+
 <section class="panel"><h2>Bot activity</h2>
 <div class="feed">{% for t, lvl, msg in events %}<div class="{{ lvl }}"><time>{{ t }}</time>{{ msg }}</div>
 {% else %}<div class="empty">Nothing yet. Activity appears here when an alert arrives.</div>{% endfor %}</div>
@@ -183,6 +266,8 @@ def init(app, client):
     app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax",
                       SESSION_COOKIE_SECURE=True, PERMANENT_SESSION_LIFETIME=12 * 3600)
     log.addHandler(FeedHandler())
+    notify.init()
+    webpush.init(app, login_required, CSS)
 
     @app.after_request
     def headers(r):
@@ -232,6 +317,21 @@ def init(app, client):
         log.warning("Trading %s from dashboard", "RESUMED" if state["enabled"] else "PAUSED")
         return redirect(url_for("home"))
 
+    @app.route("/notify", methods=["POST"])
+    @login_required
+    def notify_settings():
+        f = request.form
+        if f.get("mode") in notify.MODES:
+            notify.set_mode(f["mode"])
+        if "mute" in f:
+            try:
+                notify.mute_for(float(f["mute"]))
+            except ValueError:
+                pass
+        if "test" in f:
+            notify.send_test()
+        return redirect(url_for("home"))
+
     @app.route("/")
     @login_required
     def home():
@@ -253,4 +353,4 @@ def init(app, client):
             err = str(e)
         return render_template_string(DASH, css=CSS, acct=acct, positions=positions, orders=orders,
                                       err=err, enabled=state["enabled"], events=list(events),
-                                      ai=list(ai_score.decisions), ai_info=ai_score.info())
+                                      ai=list(ai_score.decisions), ai_info=ai_score.info(), nt=notify.info(), push_key=webpush.PUBLIC)
