@@ -11,7 +11,6 @@ from flask import request, session, redirect, url_for, render_template_string
 from alpaca.trading.requests import GetOrdersRequest
 from alpaca.trading.enums import QueryOrderStatus
 import ai_score
-import notify
 import webpush
 
 log = logging.getLogger("bot")
