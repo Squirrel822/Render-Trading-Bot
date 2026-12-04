@@ -265,7 +265,6 @@ def init(app, client):
     app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax",
                       SESSION_COOKIE_SECURE=True, PERMANENT_SESSION_LIFETIME=12 * 3600)
     log.addHandler(FeedHandler())
-    notify.init()
     webpush.init(app, login_required, CSS)
 
     @app.after_request
