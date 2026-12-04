@@ -17,8 +17,15 @@ from alpaca.data.enums import DataFeed
 
 log = logging.getLogger("bot")
 
-GEMINI_KEY = os.environ.get("GEMINI_API_KEY", "")
-MODEL      = os.environ.get("AI_MODEL", "gemini-3.8-flash")
+def _clean(v):
+    """Strip spaces, newlines and stray quotes that sneak in when pasting values into Render."""
+    return v.strip().strip("\"'").strip()
+
+
+GEMINI_KEY = _clean(os.environ.get("GEMINI_API_KEY", ""))
+MODEL      = _clean(os.environ.get("AI_MODEL", "gemini-3.8-flash"))
+if MODEL.startswith("models/"):
+    MODEL = MODEL[len("models/"):]
 MODE       = os.environ.get("AI_MODE", "live").lower()        # live = apply it, shadow = log only, off = disabled
 MIN_SCORE  = float(os.environ.get("AI_MIN_SCORE", "0"))        # scores below this skip the trade (0 = never skip)
 FALLBACK   = float(os.environ.get("AI_FALLBACK_MULT", "0.5"))  # size used if the AI call fails
@@ -134,7 +141,8 @@ def _ask(prompt):
         if r.status_code == 429 and attempt == 1:  # free-tier rate limit: wait once and retry
             time.sleep(8)
             continue
-        r.raise_for_status()
+        if r.status_code >= 400:   # show Gemini's own explanation instead of a bare status line
+            raise RuntimeError(f"Gemini {r.status_code}: {r.text[:300]}")
         break
     parts = r.json()["candidates"][0]["content"]["parts"]
     text = "".join(p.get("text", "") for p in parts if not p.get("thought"))
