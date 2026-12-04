@@ -1,4 +1,4 @@
-import os, time, hmac, queue, threading, logging
+import os, time, hmac, threading, logging
 from flask import Flask, request, jsonify
 from alpaca.common.exceptions import APIError
 from alpaca.trading.client import TradingClient
@@ -13,13 +13,12 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(mess
 log = logging.getLogger("bot")
 app = Flask(__name__)
 
-API_KEY         = os.environ.get("ALPACA_API_KEY")
-SECRET_KEY      = os.environ.get("ALPACA_SECRET_KEY")
-PASSPHRASE      = os.environ.get("WEBHOOK_PASSPHRASE", "")
-TRADING_ENABLED = os.environ.get("TRADING_ENABLED", "true").lower() == "true"  # kill switch
-RISK_PCT        = float(os.environ.get("RISK_PCT", "0.5")) / 100        # % of equity risked per trade
-MAX_POS_PCT     = float(os.environ.get("MAX_POSITION_PCT", "10")) / 100 # max % of equity in one position
-MAX_POSITIONS   = int(os.environ.get("MAX_POSITIONS", "10"))
+API_KEY          = os.environ.get("ALPACA_API_KEY")
+SECRET_KEY       = os.environ.get("ALPACA_SECRET_KEY")
+PASSPHRASE       = os.environ.get("WEBHOOK_PASSPHRASE", "")
+RISK_PCT         = float(os.environ.get("RISK_PCT", "0.5")) / 100            # % of equity risked per trade
+MAX_POS_PCT      = float(os.environ.get("MAX_POSITION_PCT", "10")) / 100     # max % of equity in one position
+MAX_EXPOSURE_PCT = float(os.environ.get("MAX_EXPOSURE_PCT", "50")) / 100     # max % of equity in ALL positions combined
 SIZE_MULT = {"weak_long": 0.5, "weak_short": 0.5}  # everything else = 1.0
 
 client = TradingClient(API_KEY, SECRET_KEY, paper=True)
@@ -30,6 +29,13 @@ seen = {}  # dedup: key -> timestamp
 CRYPTO = {"BTCUSD", "ETHUSD", "SOLUSD", "LTCUSD"}   # add what you trade
 
 
+def norm(raw):
+    """TradingView ticker -> (order symbol, position symbol, is_crypto). BTCUSD -> BTC/USD, BTCUSD, True."""
+    is_crypto = raw in CRYPTO or "/" in raw
+    symbol = raw if "/" in raw or not is_crypto else raw[:-3] + "/" + raw[-3:]
+    return symbol, symbol.replace("/", ""), is_crypto
+
+
 def get_position(symbol):
     try:
         return client.get_open_position(symbol)
@@ -37,19 +43,59 @@ def get_position(symbol):
         return None
 
 
-def flatten(symbol):
-    """Cancel open orders (bracket legs) for the symbol, then close the position."""
-    for o in client.get_orders(GetOrdersRequest(status=QueryOrderStatus.OPEN, symbols=[symbol])):
-        client.cancel_order_by_id(o.id)
-    time.sleep(1)
-    if get_position(symbol):
-        client.close_position(symbol)
-    log.info("Flattened %s", symbol)
+def open_orders(symbol):
+    return client.get_orders(GetOrdersRequest(status=QueryOrderStatus.OPEN, symbols=[symbol]))
+
+
+def gross_exposure():
+    """Total market value of ALL open positions (longs and shorts both count as exposure)."""
+    return sum(abs(float(p.market_value)) for p in client.get_all_positions())
+
+
+def flatten(pos_sym, order_sym=None, wait=25):
+    """Exit a position cleanly: cancel its open orders (bracket legs hold the shares), close it,
+    and WAIT until it is really gone. Returns True only when the position is flat."""
+    order_sym = order_sym or pos_sym
+    # 1. cancel open orders and wait until none are left
+    try:
+        for o in open_orders(order_sym):
+            try:
+                client.cancel_order_by_id(o.id)
+            except APIError as e:
+                log.warning("%s: could not cancel order %s (%s)", order_sym, o.id, e)
+    except APIError as e:
+        log.warning("%s: could not list open orders (%s)", order_sym, e)
+    t0 = time.time()
+    while time.time() - t0 < 10:
+        if not open_orders(order_sym):
+            break
+        time.sleep(0.5)
+    # 2. close the position (one retry), 3. wait until it is gone
+    for attempt in (1, 2):
+        if not get_position(pos_sym):
+            break
+        try:
+            client.close_position(pos_sym)
+        except APIError as e:
+            log.warning("%s: close attempt %s failed (%s)", pos_sym, attempt, e)
+            time.sleep(1)
+            continue
+        t0 = time.time()
+        while time.time() - t0 < wait and get_position(pos_sym):
+            time.sleep(0.5)
+        if not get_position(pos_sym):
+            break
+    flat = not get_position(pos_sym)
+    if flat:
+        log.info("Flattened %s", pos_sym)
+    else:
+        log.error("%s: STILL OPEN after trying to close it. Check Alpaca manually.", pos_sym)
+    return flat
 
 
 def handle_close(d):
-    symbol = d["ticker"]
-    pos = get_position(symbol)
+    symbol, pos_sym, _ = norm(d["ticker"])
+    pos = get_position(pos_sym)
     if not pos:
         log.info("close %s: no position", symbol)
         return
@@ -57,18 +103,24 @@ def handle_close(d):
     if held_long != (d["action"] == "close_long"):
         log.info("close %s: position is on the other side, ignoring", symbol)
         return
-    flatten(symbol)
+    flatten(pos_sym, symbol)
 
 
 def handle_entry(d):
-    log.info("handle_entry v2 running for %s", d.get("ticker"))
-    raw = d["ticker"]
-    is_crypto = raw in CRYPTO or "/" in raw
-    symbol = raw if "/" in raw or not is_crypto else raw[:-3] + "/" + raw[-3:]
-    pos_sym = symbol.replace("/", "")
+    log.info("handle_entry v3 running for %s", d.get("ticker"))
+    symbol, pos_sym, is_crypto = norm(d["ticker"])
     is_long = d["action"] == "buy"
+    side = "long" if is_long else "short"
+
+    # crypto cannot be shorted: a short signal only closes an open long
     if is_crypto and not is_long:
-        log.info("%s: crypto shorts not supported, skipped", symbol); return
+        pos = get_position(pos_sym)
+        if pos and float(pos.qty) > 0:
+            log.info("%s: short signal on crypto, closing the long (crypto shorts not supported)", symbol)
+            flatten(pos_sym, symbol)
+        else:
+            log.info("%s: crypto shorts not supported and no long to close, skipped", symbol)
+        return
 
     # ---- price / stop / target checks ----
     try:
@@ -89,16 +141,21 @@ def handle_entry(d):
     if not asset.tradable or (not is_long and not (asset.shortable and asset.easy_to_borrow)):
         log.info("%s: not tradable/shortable, skipped", symbol); return
 
-    # ---- existing position handling ----
+    # ---- existing position: repeat = ignore, opposite = clean flip ----
     pos = get_position(pos_sym)
     if pos:
-        held_long = float(pos.qty) > 0
-        if held_long == is_long:
-            log.info("%s: already in a position on this side, skipped", symbol); return
-        log.info("%s: opposite position open, flattening first", symbol)
-        flatten(pos_sym)
-    elif len(client.get_all_positions()) >= MAX_POSITIONS:
-        log.info("%s: MAX_POSITIONS (%s) reached, skipped", symbol, MAX_POSITIONS); return
+        if (float(pos.qty) > 0) == is_long:
+            log.info("%s: already %s, repeat %s signal ignored (no adds)", symbol, side, d.get("signal"))
+            return
+        log.info("%s: opposite signal, exiting the %s first", symbol, "short" if is_long else "long")
+        if not flatten(pos_sym, symbol):
+            log.error("%s: old position could not be closed, the new %s was NOT placed", symbol, side)
+            return
+    else:
+        want = OrderSide.BUY if is_long else OrderSide.SELL
+        if any(o.side == want for o in open_orders(symbol)):
+            log.info("%s: a %s entry order is already pending, repeat signal ignored", symbol, side)
+            return
 
     # ---- sizing ----
     acct = client.get_account()
@@ -113,6 +170,20 @@ def handle_entry(d):
         raw_qty = min(equity * RISK_PCT * mult / abs(price - sl), equity * MAX_POS_PCT / price)
         ai_mult = ai_score.review(d)
         qty = round(raw_qty * ai_mult, 6) if is_crypto else int(raw_qty * ai_mult)
+
+    # ---- total exposure cap (all positions combined) ----
+    used = gross_exposure()
+    room = equity * MAX_EXPOSURE_PCT - used
+    max_qty = room / price
+    max_qty = round(max_qty, 6) if is_crypto else int(max_qty)
+    if max_qty <= 0:
+        ai_score.note(d, qty=0, result="skipped: exposure limit")
+        log.info("%s: exposure %.0f%% of equity, limit %.0f%% reached, skipped",
+                 symbol, used / equity * 100, MAX_EXPOSURE_PCT * 100); return
+    if qty > max_qty:
+        log.info("%s: size cut from %s to %s to stay under the %.0f%% exposure limit",
+                 symbol, qty, max_qty, MAX_EXPOSURE_PCT * 100)
+        qty = max_qty
 
     ai_score.note(d, qty=qty)
     if qty <= 0 or qty * price > float(acct.buying_power):
@@ -133,6 +204,12 @@ def handle_entry(d):
     ai_score.note(d, result="order submitted")
     log.info("ORDER SUBMITTED %s %s qty=%s id=%s status=%s",
              symbol, d["action"], qty, order.id, order.status)
+
+    # wait briefly for the fill so the next job sees the real exposure
+    t0 = time.time()
+    while time.time() - t0 < 10 and not get_position(pos_sym):
+        time.sleep(0.5)
+    log.info("%s: %s", symbol, "filled" if get_position(pos_sym) else "not filled yet, still pending")
 
 
 def process(d):
