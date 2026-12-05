@@ -376,7 +376,7 @@ def init(app, client):
                     session.clear()
                     session["ok"] = True
                     session.permanent = True
-                    return redirect(url_for("settings"))
+                    return redirect(url_for("home"))
                 n, _ = fails.get(ip, (0, 0))
                 fails[ip] = (n + 1, time.time())
                 log.warning("Failed dashboard login from %s", ip)
