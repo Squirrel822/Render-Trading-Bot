@@ -76,7 +76,7 @@ def record(d, **kw):
                signal=d.get("signal", ""), mode=MODE,
                score=None, mult=None, applied=False, reason="", error="",
                qty=None, result="pending",
-               cfg=f"min {tune['min_score']:g} · size x{tune['size']:g}" + (f" · note: {tune['note']}" if tune["note"] else "")))
+               cfg=f"min {tune['min_score']:g} · size x{tune['size']:g}" + (f" · note: {tune['note']}" if tune["note"] else ""))
     rec.update(kw)
     decisions.appendleft(rec)
     _recs[_key(d)] = rec
