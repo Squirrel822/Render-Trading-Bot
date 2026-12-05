@@ -90,7 +90,16 @@ def note(d, **kw):
     rec = _recs.get(_key(d))
     if rec:
         rec.update(kw)
+def get(d):
+    """The decision record for this signal (empty dict if none)."""
+    return _recs.get(_key(d)) or {}
 
+
+def label():
+    """Short name of the settings in force right now. The journal groups trades by this."""
+    if MODE != "live" or not GEMINI_KEY:
+        return "no AI sizing"
+    return f"min {tune['min_score']:g} · size x{tune['size']:g}"
 
 def info():
     """One-line description of the AI settings, for the dashboard."""
