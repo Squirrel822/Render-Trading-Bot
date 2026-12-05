@@ -147,6 +147,9 @@ def _png(size):
         if data[:8] == b"\x89PNG\r\n\x1a\n":
             _icons[size] = data
             return data
+        PUSH_LOG.warning("icon.png is not a real PNG (starts with %r), using the default icon", data[:4])
+    except OSError:
+        PUSH_LOG.warning("icon.png not found at %s, using the default icon", ICON_FILE)
     except OSError:
         pass
     bg, fg = (16, 24, 38), (245, 185, 66)
