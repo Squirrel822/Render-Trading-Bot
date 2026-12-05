@@ -419,4 +419,4 @@ def init(app, client):
                                       ai=list(ai_score.decisions), ai_info=ai_score.info(), nt=notify.info(),
                                       push_key=webpush.PUBLIC, tune=ai_score.tune,
                                       chart=journal.chart_svg(metric), metric=metric,
-                                      by_preset=by_preset, by_score=by_score, recent=journal.recent(10)), push_key=webpush.PUBLIC, tune=ai_score.tune)
+                                      by_preset=by_preset, by_score=by_score, recent=journal.recent(10)), push_key=webpush.PUBLIC, tune=ai_score.tune
