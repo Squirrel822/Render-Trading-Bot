@@ -7,6 +7,7 @@ from alpaca.trading.requests import (MarketOrderRequest, TakeProfitRequest,
 from alpaca.trading.enums import OrderSide, TimeInForce, OrderClass, QueryOrderStatus
 import dashboard
 import ai_score
+import journal
 
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
