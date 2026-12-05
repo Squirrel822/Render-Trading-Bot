@@ -11,6 +11,7 @@ Phones are remembered in memory only. The dashboard page re-registers your phone
 so after a Render restart just open the dashboard once and pushes work again.
 """
 import os, json, base64, time, struct, zlib, logging
+import requests
 from flask import request, jsonify, Response, render_template_string
 
 PUSH_LOG = logging.getLogger("webpush")     # NOT under "bot", so it can never loop back into notifications
@@ -32,7 +33,7 @@ def configured():
 
 def _lib_ok():
     try:
-        import pywebpush  # noqa: F401
+        import cryptography  # noqa: F401
         return True
     except Exception:
         return False
@@ -42,7 +43,7 @@ def status():
     if not configured():
         return "not set up"
     if not _lib_ok():
-        return "keys set, but 'pywebpush' is missing from requirements.txt"
+        return "keys set, but 'cryptography' is missing from requirements.txt"
     n = len(subs)
     return f"{n} phone{'s' if n != 1 else ''} registered" if n else "no phone registered yet (press the button below on your phone)"
 
@@ -65,27 +66,67 @@ def make_keys():
     return _b64u(pub), _b64u(raw)
 
 
+def _b64d(s):
+    return base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
+
+
+def _vapid_header(endpoint):
+    """Authorization header proving the push comes from this server (RFC 8292, ES256 token)."""
+    from urllib.parse import urlsplit
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
+    u = urlsplit(endpoint)
+    head = _b64u(json.dumps({"typ": "JWT", "alg": "ES256"}, separators=(",", ":")).encode())
+    claims = _b64u(json.dumps({"aud": f"{u.scheme}://{u.netloc}", "exp": int(time.time()) + 12 * 3600,
+                               "sub": EMAIL}, separators=(",", ":")).encode())
+    key = ec.derive_private_key(int.from_bytes(_b64d(PRIVATE), "big"), ec.SECP256R1())
+    r, s_ = decode_dss_signature(key.sign(f"{head}.{claims}".encode(), ec.ECDSA(hashes.SHA256())))
+    sig = _b64u(r.to_bytes(32, "big") + s_.to_bytes(32, "big"))
+    return f"vapid t={head}.{claims}.{sig}, k={PUBLIC}"
+
+
+def _encrypt(sub, payload):
+    """Encrypt a payload for one phone (RFC 8291, aes128gcm, single record)."""
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    ua_pub = _b64d(sub["keys"]["p256dh"])
+    auth = _b64d(sub["keys"]["auth"])
+    eph = ec.generate_private_key(ec.SECP256R1())
+    as_pub = eph.public_key().public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
+    secret = eph.exchange(ec.ECDH(), ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), ua_pub))
+    ikm = HKDF(hashes.SHA256(), 32, auth, b"WebPush: info\x00" + ua_pub + as_pub).derive(secret)
+    salt = os.urandom(16)
+    cek = HKDF(hashes.SHA256(), 16, salt, b"Content-Encoding: aes128gcm\x00").derive(ikm)
+    nonce = HKDF(hashes.SHA256(), 12, salt, b"Content-Encoding: nonce\x00").derive(ikm)
+    ciphertext = AESGCM(cek).encrypt(nonce, payload + b"\x02", None)
+    return salt + struct.pack(">IB", 4096, len(as_pub)) + as_pub + ciphertext
+
+
 def send(title, body):
-    """Push one message to every registered phone. Never raises."""
+    """Push one message to every registered phone. Never raises. Returns how many phones accepted it."""
     if not configured() or not subs:
         return 0
+    payload = json.dumps({"title": title, "body": body})[:1800].encode("utf-8")
     try:
-        from pywebpush import webpush, WebPushException
-    except Exception as e:
-        PUSH_LOG.warning("pywebpush not installed: %s", e)
-        return 0
-    payload = json.dumps({"title": title, "body": body[:1000]})
+        json.loads(payload.decode("utf-8", "ignore"))
+    except ValueError:      # the cut landed mid-string: send a safe short version instead
+        payload = json.dumps({"title": title, "body": body[:300]}).encode("utf-8")
     ok = 0
     for endpoint, sub in list(subs.items()):
         try:
-            webpush(subscription_info=sub, data=payload, vapid_private_key=PRIVATE,
-                    vapid_claims={"sub": EMAIL}, ttl=3600, timeout=10)
-            ok += 1
-        except WebPushException as e:
-            code = getattr(getattr(e, "response", None), "status_code", None)
-            if code in (404, 410):          # the phone unsubscribed or the app was removed
+            r = requests.post(endpoint, data=_encrypt(sub, payload), timeout=10, headers={
+                "Authorization": _vapid_header(endpoint), "Content-Encoding": "aes128gcm",
+                "Content-Type": "application/octet-stream", "TTL": "3600"})
+            if r.status_code in (404, 410):          # the phone unsubscribed or the app was removed
                 subs.pop(endpoint, None)
-            PUSH_LOG.warning("push failed (%s): %s", code, e)
+                PUSH_LOG.warning("push: phone gone (%s), removed", r.status_code)
+            elif r.status_code >= 400:
+                PUSH_LOG.warning("push failed (%s): %s", r.status_code, r.text[:200])
+            else:
+                ok += 1
         except Exception as e:
             PUSH_LOG.warning("push failed: %s", e)
     return ok
@@ -159,7 +200,7 @@ code{display:block;word-break:break-all;background:var(--bg);border:1px solid va
 <b>VAPID_PUBLIC_KEY</b><code>{{ pub }}</code>
 <b>VAPID_PRIVATE_KEY</b><code>{{ priv }}</code>
 <b>VAPID_EMAIL</b> <span class="mute">(optional, your real email, like you@gmail.com)</span>
-<p class="mute">Also make sure <b>pywebpush</b> is a line in your requirements.txt. If you reload this page before saving the keys in Render, the values stay the same until the service restarts.</p>
+<p class="mute">Also make sure <b>cryptography</b> is a line in your requirements.txt. If you reload this page before saving the keys in Render, the values stay the same until the service restarts.</p>
 {% endif %}
 </section></div></body></html>"""
 
