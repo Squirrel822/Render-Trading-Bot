@@ -99,6 +99,7 @@ button{cursor:pointer}button:hover{border-color:var(--amber)}
 button:focus-visible,input:focus-visible{outline:2px solid var(--amber);outline-offset:2px}
 button.main{background:var(--amber);color:#1b1405;border-color:var(--amber);font-weight:650}
 button.danger{border-color:var(--loss);color:var(--loss)}
+a.gear{font-size:20px;line-height:1;padding:7px 11px;border:1px solid var(--line);border-radius:8px;color:var(--text);text-decoration:none}a.gear:hover{border-color:var(--amber)}
 .login{min-height:100vh;display:grid;place-items:center;padding:18px}
 .login form{width:100%;max-width:340px;background:var(--panel);padding:28px;border-radius:12px;display:grid;gap:12px}
 .login h1{font-size:22px}
@@ -125,15 +126,14 @@ DASH = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 <link rel="manifest" href="/manifest.webmanifest"><link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <meta name="theme-color" content="#101826"><meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="BAO Bot">
-<script>window.__busy=false;setTimeout(function(){if(!window.__busy){location.reload();}},30000);</script><title>BAO Bot</title><style>{{ css|safe }}</style></head><body>
+<script>setTimeout(function(){location.reload();},30000);</script><title>BAO Bot</title><style>{{ css|safe }}</style></head><body>
 <div class="wrap">
 <header>
   <h1><span>三只松鼠</span> BAO Bot</h1>
   <div class="row">
     <span class="status {{ 'on' if enabled else 'off' }}">{{ 'Trading on' if enabled else 'Trading paused' }}</span>
     <form method="post" action="/toggle"><button>{{ 'Pause trading' if enabled else 'Resume trading' }}</button></form>
-    <form method="post" action="/panic" onsubmit="return confirm('Close ALL positions, cancel all orders and pause trading?')"><button class="danger">Panic</button></form>
-    <form method="post" action="/logout"><button>Log out</button></form>
+    <a class="gear" href="/settings" aria-label="Settings" title="Settings">&#9881;&#xFE0E;</a>
   </div>
 </header>
 
@@ -151,7 +151,6 @@ DASH = """<!doctype html><html lang="en"><head><meta charset="utf-8">
   <div class="stat"><b>{{ positions|length }}</b><span>Open positions</span></div>
 </section>
 {% endif %}
-
 
 <section class="panel"><h2>Open positions</h2>
 {% if positions %}<div class="scroll"><table>
@@ -175,19 +174,41 @@ DASH = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 </table></div>{% else %}<div class="empty">No AI decisions yet. One appears here each time an entry signal arrives.</div>{% endif %}
 </section>
 
-<div class="row" style="margin-top:12px">
-  <form method="post" action="/ai"><input type="hidden" name="preset" value="normal"><button>Normal</button></form>
-  <form method="post" action="/ai"><input type="hidden" name="preset" value="cautious"><button>Cautious</button></form>
-  <form method="post" action="/ai"><input type="hidden" name="preset" value="elite"><button>Only the Best</button></form>
-</div>
-<form method="post" action="/ai" class="row" style="margin-top:10px">
-  <input name="note" value="{{ tune.note }}" placeholder="Note to the AI (optional)" maxlength="300" onfocus="window.__busy=true" style="flex:1;min-width:220px">
-  <span class="mute">Min score</span><input name="min_score" type="number" step="0.5" min="0" max="10" value="{{ tune.min_score }}" onfocus="window.__busy=true" style="width:80px">
-  <span class="mute">Size x</span><input name="size" type="number" step="0.05" min="0.1" max="1" value="{{ tune.size }}" onfocus="window.__busy=true" style="width:80px">
-  <button class="main">Save</button>
-</form>
+<section class="panel"><h2>Recent orders</h2>
+{% if orders %}<div class="scroll"><table>
+<tr><th>Time (UTC)</th><th>Symbol</th><th>Side</th><th>Shares</th><th>Status</th></tr>
+{% for o in orders %}<tr><td class="mute">{{ o.t }}</td><td><b>{{ o.sym }}</b></td><td>{{ o.side }}</td><td>{{ o.qty }}</td><td>{{ o.status }}</td></tr>{% endfor %}
+</table></div>{% else %}<div class="empty">No orders yet.</div>{% endif %}
 </section>
 
+<section class="panel"><h2>Bot activity</h2>
+<div class="feed">{% for t, lvl, msg in events %}<div class="{{ lvl }}"><time>{{ t }}</time>{{ msg }}</div>
+{% else %}<div class="empty">Nothing yet. Activity appears here when an alert arrives.</div>{% endfor %}</div>
+</section>
+<div class="mute">This page refreshes every 30 seconds. AI decisions are kept in memory and clear when the service restarts.</div>
+</div>
+<script>
+/* Quietly re-registers this phone for push every time the dashboard opens (needed after a Render restart). */
+(function(){
+  if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) { return; }
+  if (Notification.permission !== 'granted') { return; }
+  navigator.serviceWorker.register('/sw.js')
+    .then(function(){ return navigator.serviceWorker.ready; })
+    .then(function(reg){ return reg.pushManager.getSubscription(); })
+    .then(function(sub){
+      if (sub) { return fetch('/push/subscribe', {method:'POST', headers:{'Content-Type':'application/json'}, credentials:'same-origin', body: JSON.stringify(sub.toJSON())}); }
+    })
+    .catch(function(){});
+})();
+</script>
+</body></html>"""
+
+SETTINGS = """<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">
+<link rel="manifest" href="/manifest.webmanifest"><link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta name="theme-color" content="#101826"><meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="BAO Bot">
+<title>Settings</title><style>{{ css|safe }}</style></head><body>
 {% macro stats(rows, label) %}
 <div class="scroll"><table>
 <tr><th>{{ label }}</th><th>Trades</th><th>Win rate</th><th>Total P/L</th><th>Avg R</th></tr>
@@ -196,32 +217,32 @@ DASH = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 <td>{{ '%+.2f'|format(g.avg_r) if g.avg_r is not none else '–' }}</td></tr>{% endfor %}
 </table></div>
 {% endmacro %}
+<div class="wrap">
+<header>
+  <h1><span>三只松鼠</span> Settings</h1>
+  <a href="/"><button type="button">Back to dashboard</button></a>
+</header>
 
-<section class="panel"><h2>Trade journal</h2>
-<div class="row" style="margin-bottom:8px">
-  <a href="/?m=pnl"><button type="button" class="{{ 'main' if metric == 'pnl' else '' }}">Profit ($)</button></a>
-  <a href="/?m=r"><button type="button" class="{{ 'main' if metric == 'r' else '' }}">Risk units (R)</button></a>
-  <a href="/journal.csv"><button type="button">Download CSV</button></a>
+<section class="panel"><h2>Account</h2>
+<div class="row">
+  <form method="post" action="/panic" onsubmit="return confirm('Close ALL positions, cancel all orders and pause trading?')"><button class="danger">Panic: close all</button></form>
+  <form method="post" action="/logout"><button>Log out</button></form>
 </div>
-{% if chart %}{{ chart|safe }}
-<div class="aiinfo">Each line is one setting. The x-axis is the trade number within that setting.</div>
-{% else %}<div class="empty">The chart appears once a setting has at least 2 closed trades.</div>{% endif %}
-{% if by_preset %}<h2 style="margin-top:14px">By setting</h2>{{ stats(by_preset, 'Setting') }}{% endif %}
-{% if by_score %}<h2 style="margin-top:14px">By AI score</h2>{{ stats(by_score, 'AI score') }}{% endif %}
-{% if recent %}<h2 style="margin-top:14px">Latest closed trades</h2><div class="scroll"><table>
-<tr><th>Closed (UTC)</th><th>Symbol</th><th>Side</th><th>AI score</th><th>Setting</th><th>Exit</th><th>P/L</th><th>R</th></tr>
-{% for t in recent %}<tr><td class="mute">{{ t.closed_utc }}</td><td><b>{{ t.symbol }}</b></td><td>{{ t.side }}</td>
-<td>{{ '%.1f'|format(t.score) if t.score is not none else '–' }}</td><td>{{ t.preset }}</td><td>{{ t.exit_reason }}</td>
-<td class="{{ 'up' if t.pnl >= 0 else 'dn' }}">{{ '{:+,.2f}'.format(t.pnl) }}</td>
-<td>{{ '%+.2f'|format(t.r) if t.r is not none else '–' }}</td></tr>{% endfor %}
-</table></div>{% else %}<div class="empty">No closed trades yet. They appear here about a minute after an exit fills.</div>{% endif %}
 </section>
 
-<section class="panel"><h2>Recent orders</h2>
-{% if orders %}<div class="scroll"><table>
-<tr><th>Time (UTC)</th><th>Symbol</th><th>Side</th><th>Shares</th><th>Status</th></tr>
-{% for o in orders %}<tr><td class="mute">{{ o.t }}</td><td><b>{{ o.sym }}</b></td><td>{{ o.side }}</td><td>{{ o.qty }}</td><td>{{ o.status }}</td></tr>{% endfor %}
-</table></div>{% else %}<div class="empty">No orders yet.</div>{% endif %}
+<section class="panel"><h2>AI settings</h2>
+<div class="aiinfo">{{ ai_info }}</div>
+<div class="row">
+  <form method="post" action="/ai"><input type="hidden" name="preset" value="normal"><button>Normal</button></form>
+  <form method="post" action="/ai"><input type="hidden" name="preset" value="cautious"><button>Cautious</button></form>
+  <form method="post" action="/ai"><input type="hidden" name="preset" value="elite"><button>Elite only</button></form>
+</div>
+<form method="post" action="/ai" class="row" style="margin-top:10px">
+  <input name="note" value="{{ tune.note }}" placeholder="Note to the AI (optional)" maxlength="300" style="flex:1;min-width:220px">
+  <span class="mute">Min score</span><input name="min_score" type="number" step="0.5" min="0" max="10" value="{{ tune.min_score }}" style="width:80px">
+  <span class="mute">Size x</span><input name="size" type="number" step="0.05" min="0.1" max="1" value="{{ tune.size }}" style="width:80px">
+  <button class="main">Save</button>
+</form>
 </section>
 
 <section class="panel"><h2>Phone notifications</h2>
@@ -273,7 +294,6 @@ DASH = """<!doctype html><html lang="en"><head><meta charset="utf-8">
     }
   }
   btn.addEventListener('click', async function() {
-    window.__busy = true;
     try {
       if (btn.dataset.on === '1') {
         var reg0 = await navigator.serviceWorker.ready;
@@ -289,7 +309,6 @@ DASH = """<!doctype html><html lang="en"><head><meta charset="utf-8">
         await refresh();
       }
     } catch (e) { say('Problem: ' + e); }
-    finally { window.__busy = false; }
   });
   navigator.serviceWorker.register('/sw.js').then(refresh).catch(function(e) { say('Setup problem: ' + e); });
 })();
@@ -299,13 +318,26 @@ DASH = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 {% endif %}
 </section>
 
-<section class="panel"><h2>Bot activity</h2>
-<div class="feed">{% for t, lvl, msg in events %}<div class="{{ lvl }}"><time>{{ t }}</time>{{ msg }}</div>
-{% else %}<div class="empty">Nothing yet. Activity appears here when an alert arrives.</div>{% endfor %}</div>
+<section class="panel"><h2>Trade journal</h2>
+<div class="row" style="margin-bottom:8px">
+  <a href="/settings?m=pnl"><button type="button" class="{{ 'main' if metric == 'pnl' else '' }}">Profit ($)</button></a>
+  <a href="/settings?m=r"><button type="button" class="{{ 'main' if metric == 'r' else '' }}">Risk units (R)</button></a>
+  <a href="/journal.csv"><button type="button">Download CSV</button></a>
+</div>
+{% if chart %}{{ chart|safe }}
+<div class="aiinfo">Each line is one setting. The x-axis is the trade number within that setting.</div>
+{% else %}<div class="empty">The chart appears once a setting has at least 2 closed trades.</div>{% endif %}
+{% if by_preset %}<h2 style="margin-top:14px">By setting</h2>{{ stats(by_preset, 'Setting') }}{% endif %}
+{% if by_score %}<h2 style="margin-top:14px">By AI score</h2>{{ stats(by_score, 'AI score') }}{% endif %}
+{% if recent %}<h2 style="margin-top:14px">Latest closed trades</h2><div class="scroll"><table>
+<tr><th>Closed (UTC)</th><th>Symbol</th><th>Side</th><th>AI score</th><th>Setting</th><th>Exit</th><th>P/L</th><th>R</th></tr>
+{% for t in recent %}<tr><td class="mute">{{ t.closed_utc }}</td><td><b>{{ t.symbol }}</b></td><td>{{ t.side }}</td>
+<td>{{ '%.1f'|format(t.score) if t.score is not none else '–' }}</td><td>{{ t.preset }}</td><td>{{ t.exit_reason }}</td>
+<td class="{{ 'up' if t.pnl >= 0 else 'dn' }}">{{ '{:+,.2f}'.format(t.pnl) }}</td>
+<td>{{ '%+.2f'|format(t.r) if t.r is not none else '–' }}</td></tr>{% endfor %}
+</table></div>{% else %}<div class="empty">No closed trades yet. They appear here about a minute after an exit fills.</div>{% endif %}
 </section>
-<div class="mute">This page refreshes every 30 seconds. AI decisions are kept in memory and clear when the service restarts.</div>
 </div></body></html>"""
-
 
 def init(app, client):
     app.secret_key = os.environ.get("SECRET_KEY") or secrets.token_hex(32)
@@ -344,7 +376,7 @@ def init(app, client):
                     session.clear()
                     session["ok"] = True
                     session.permanent = True
-                    return redirect(url_for("home"))
+                    return redirect(url_for("settings")))
                 n, _ = fails.get(ip, (0, 0))
                 fails[ip] = (n + 1, time.time())
                 log.warning("Failed dashboard login from %s", ip)
@@ -394,6 +426,16 @@ def init(app, client):
         log.warning("AI settings changed from dashboard: %s", ai_score.info())
         return redirect(url_for("home"))
 
+    @app.route("/settings")
+    @login_required
+    def settings():
+        metric = "r" if request.args.get("m") == "r" else "pnl"
+        by_preset, by_score = journal.summary()
+        return render_template_string(SETTINGS, css=CSS, nt=notify.info(), push_key=webpush.PUBLIC,
+                                      tune=ai_score.tune, ai_info=ai_score.info(),
+                                      chart=journal.chart_svg(metric), metric=metric,
+                                      by_preset=by_preset, by_score=by_score, recent=journal.recent(10))
+
     @app.route("/")
     @login_required
     def home():
@@ -417,7 +459,4 @@ def init(app, client):
         by_preset, by_score = journal.summary()
         return render_template_string(DASH, css=CSS, acct=acct, positions=positions, orders=orders,
                                       err=err, enabled=state["enabled"], events=list(events),
-                                      ai=list(ai_score.decisions), ai_info=ai_score.info(), nt=notify.info(),
-                                      push_key=webpush.PUBLIC, tune=ai_score.tune,
-                                      chart=journal.chart_svg(metric), metric=metric,
-                                      by_preset=by_preset, by_score=by_score, recent=journal.recent(10))
+                                      ai=list(ai_score.decisions), ai_info=ai_score.info())
