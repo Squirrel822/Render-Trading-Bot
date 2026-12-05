@@ -7,7 +7,7 @@ import os, hmac, time, logging, secrets
 from collections import deque
 from datetime import datetime, timezone
 from functools import wraps
-from flask import request, session, redirect, url_for, render_template_string
+from flask import request, session, redirect, url_for, render_template_string, Response
 from alpaca.trading.requests import GetOrdersRequest
 from alpaca.trading.enums import QueryOrderStatus
 import ai_score
@@ -97,6 +97,7 @@ button,input{font:inherit;border-radius:8px;border:1px solid var(--line);backgro
 button{cursor:pointer}button:hover{border-color:var(--amber)}
 button:focus-visible,input:focus-visible{outline:2px solid var(--amber);outline-offset:2px}
 button.main{background:var(--amber);color:#1b1405;border-color:var(--amber);font-weight:650}
+button.danger{border-color:var(--loss);color:var(--loss)}
 .login{min-height:100vh;display:grid;place-items:center;padding:18px}
 .login form{width:100%;max-width:340px;background:var(--panel);padding:28px;border-radius:12px;display:grid;gap:12px}
 .login h1{font-size:22px}
@@ -130,6 +131,7 @@ DASH = """<!doctype html><html lang="en"><head><meta charset="utf-8">
   <div class="row">
     <span class="status {{ 'on' if enabled else 'off' }}">{{ 'Trading on' if enabled else 'Trading paused' }}</span>
     <form method="post" action="/toggle"><button>{{ 'Pause trading' if enabled else 'Resume trading' }}</button></form>
+    <form method="post" action="/panic" onsubmit="return confirm('Close ALL positions, cancel all orders and pause trading?')"><button class="danger">Panic</button></form>
     <form method="post" action="/logout"><button>Log out</button></form>
   </div>
 </header>
@@ -148,6 +150,7 @@ DASH = """<!doctype html><html lang="en"><head><meta charset="utf-8">
   <div class="stat"><b>{{ positions|length }}</b><span>Open positions</span></div>
 </section>
 {% endif %}
+
 
 <section class="panel"><h2>Open positions</h2>
 {% if positions %}<div class="scroll"><table>
@@ -182,6 +185,35 @@ DASH = """<!doctype html><html lang="en"><head><meta charset="utf-8">
   <span class="mute">Size x</span><input name="size" type="number" step="0.05" min="0.1" max="1" value="{{ tune.size }}" onfocus="window.__busy=true" style="width:80px">
   <button class="main">Save</button>
 </form>
+</section>
+
+{% macro stats(rows, label) %}
+<div class="scroll"><table>
+<tr><th>{{ label }}</th><th>Trades</th><th>Win rate</th><th>Total P/L</th><th>Avg R</th></tr>
+{% for g in rows %}<tr><td>{{ g.name }}</td><td>{{ g.n }}</td><td>{{ '%.0f'|format(g.win) }}%</td>
+<td class="{{ 'up' if g.pnl >= 0 else 'dn' }}">{{ '{:+,.2f}'.format(g.pnl) }}</td>
+<td>{{ '%+.2f'|format(g.avg_r) if g.avg_r is not none else '–' }}</td></tr>{% endfor %}
+</table></div>
+{% endmacro %}
+
+<section class="panel"><h2>Trade journal</h2>
+<div class="row" style="margin-bottom:8px">
+  <a href="/?m=pnl"><button type="button" class="{{ 'main' if metric == 'pnl' else '' }}">Profit ($)</button></a>
+  <a href="/?m=r"><button type="button" class="{{ 'main' if metric == 'r' else '' }}">Risk units (R)</button></a>
+  <a href="/journal.csv"><button type="button">Download CSV</button></a>
+</div>
+{% if chart %}{{ chart|safe }}
+<div class="aiinfo">Each line is one setting. The x-axis is the trade number within that setting.</div>
+{% else %}<div class="empty">The chart appears once a setting has at least 2 closed trades.</div>{% endif %}
+{% if by_preset %}<h2 style="margin-top:14px">By setting</h2>{{ stats(by_preset, 'Setting') }}{% endif %}
+{% if by_score %}<h2 style="margin-top:14px">By AI score</h2>{{ stats(by_score, 'AI score') }}{% endif %}
+{% if recent %}<h2 style="margin-top:14px">Latest closed trades</h2><div class="scroll"><table>
+<tr><th>Closed (UTC)</th><th>Symbol</th><th>Side</th><th>AI score</th><th>Setting</th><th>Exit</th><th>P/L</th><th>R</th></tr>
+{% for t in recent %}<tr><td class="mute">{{ t.closed_utc }}</td><td><b>{{ t.symbol }}</b></td><td>{{ t.side }}</td>
+<td>{{ '%.1f'|format(t.score) if t.score is not none else '–' }}</td><td>{{ t.preset }}</td><td>{{ t.exit_reason }}</td>
+<td class="{{ 'up' if t.pnl >= 0 else 'dn' }}">{{ '{:+,.2f}'.format(t.pnl) }}</td>
+<td>{{ '%+.2f'|format(t.r) if t.r is not none else '–' }}</td></tr>{% endfor %}
+</table></div>{% else %}<div class="empty">No closed trades yet. They appear here about a minute after an exit fills.</div>{% endif %}
 </section>
 
 <section class="panel"><h2>Recent orders</h2>
@@ -335,6 +367,23 @@ def init(app, client):
     def ai_settings():
         f = request.form
 
+    @app.route("/panic", methods=["POST"])
+    @login_required
+    def panic():
+        state["enabled"] = False          # stop new signals first
+        try:
+            res = client.close_all_positions(cancel_orders=True)
+            msg = f"PANIC from dashboard: trading paused, close requested for {len(res)} position(s)"
+            log.warning(msg)
+            notify.notify(msg, problem=True)
+        except Exception as e:
+            log.error("PANIC from dashboard: trading paused but closing FAILED (%s). Check Alpaca now.", e)
+        return redirect(url_for("home"))
+
+    @app.route("/journal.csv")
+    @login_required
+    def journal_csv():
+        return Response(journal.csv_text(), mimetype="text/csv", headers={"Content-Disposition": "attachment; filename=journal.csv"})
         def num(k):
             try:
                 return float(f[k])
@@ -363,7 +412,12 @@ def init(app, client):
                       for o in client.get_orders(GetOrdersRequest(status=QueryOrderStatus.ALL, limit=10))]
         except Exception as e:
             err = str(e)
+        metric = "r" if request.args.get("m") == "r" else "pnl"
+        by_preset, by_score = journal.summary()
         return render_template_string(DASH, css=CSS, acct=acct, positions=positions, orders=orders,
                                       err=err, enabled=state["enabled"], events=list(events),
                                       ai=list(ai_score.decisions), ai_info=ai_score.info(), nt=notify.info(),
+                                      push_key=webpush.PUBLIC, tune=ai_score.tune,
+                                      chart=journal.chart_svg(metric), metric=metric,
+                                      by_preset=by_preset, by_score=by_score, recent=journal.recent(10))
                                       push_key=webpush.PUBLIC, tune=ai_score.tune)
