@@ -33,6 +33,30 @@ BARS       = 90                                                # bars of history
 TIMEOUT    = float(os.environ.get("AI_TIMEOUT", "30"))        # seconds to wait for Gemini
 THINKING   = os.environ.get("AI_THINKING", "low").lower()     # Gemini thinking level: low = fast. Empty = model default
 
+# ---- live tuning from the dashboard (in memory; the env values are the starting point) ----
+tune = {"note": os.environ.get("AI_NOTE", "").strip()[:300],
+        "min_score": MIN_SCORE,
+        "size": float(os.environ.get("AI_SIZE_SCALE", "1"))}
+_defaults = dict(tune)
+PRESETS = {
+    "normal":   _defaults,
+    "cautious": dict(note="Volatility is high today. Be stricter with loose, wide or choppy consolidations.",
+                     min_score=5.0, size=0.5),
+    "elite":    dict(note="Only the very best setups deserve a high score. Be harsh.",
+                     min_score=8.0, size=1.0),
+}
+
+def set_tune(preset=None, note=None, min_score=None, size=None):
+    if preset in PRESETS:
+        tune.update(PRESETS[preset])
+        return
+    if note is not None:
+        tune["note"] = note.strip()[:300]
+    if min_score is not None:
+        tune["min_score"] = min(max(min_score, 0.0), 10.0)
+    if size is not None:
+        tune["size"] = min(max(size, 0.1), 1.0)    # capped at 1 so it can never exceed the position-size limit
+
 _data = StockHistoricalDataClient(os.environ.get("ALPACA_API_KEY"), os.environ.get("ALPACA_SECRET_KEY"))
 
 # ---- decision history (shown on the dashboard; lives in memory, resets on restart) ----
@@ -51,7 +75,8 @@ def record(d, **kw):
                side="LONG" if d.get("action") == "buy" else "SHORT",
                signal=d.get("signal", ""), mode=MODE,
                score=None, mult=None, applied=False, reason="", error="",
-               qty=None, result="pending")
+               qty=None, result="pending",
+               cfg=f"min {tune['min_score']:g} · size x{tune['size']:g}" + (f" · note: {tune['note']}" if tune["note"] else "")))
     rec.update(kw)
     decisions.appendleft(rec)
     _recs[_key(d)] = rec
@@ -126,8 +151,9 @@ def _prompt(d, bars):
     else:
         box = "The indicator did NOT find a consolidation box."
     side = "LONG" if d["action"] == "buy" else "SHORT"
-    return (f"Direction: {side}. {box}\nBars (index 0 = most recent; columns: index open high low close):\n{rows}")
-
+    note = (f"\nOperator note for this session (apply it where relevant, but still judge the price shape): "
+            f"{tune['note']}") if tune["note"] else ""
+    return (f"Direction: {side}. {box}{note}\nBars (index 0 = most recent; columns: index open high low close):\n{rows}")
 
 def _ask(prompt):
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{MODEL}:generateContent"
@@ -169,7 +195,7 @@ def review(d):
         record(d, mult=fb, applied=(MODE == "live"), error=str(e)[:160],
                reason="AI call failed, so the fallback size was used")
         return fb
-    mult = 0.0 if score < MIN_SCORE else score / 10.0
+    mult = 0.0 if score < tune["min_score"] else score / 10.0 * tune["size"]
     tag = "" if MODE == "live" else " (shadow, not applied)"
     log.info("AI %s %s: score %.1f/10 -> x%.2f%s | %s", sym, d["action"], score, mult, tag, why)
     record(d, score=score, mult=mult, applied=(MODE == "live"), reason=why)
