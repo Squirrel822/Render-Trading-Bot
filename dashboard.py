@@ -174,7 +174,7 @@ DASH = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 <div class="row" style="margin-top:12px">
   <form method="post" action="/ai"><input type="hidden" name="preset" value="normal"><button>Normal</button></form>
   <form method="post" action="/ai"><input type="hidden" name="preset" value="cautious"><button>Cautious</button></form>
-  <form method="post" action="/ai"><input type="hidden" name="preset" value="elite"><button>Elite only</button></form>
+  <form method="post" action="/ai"><input type="hidden" name="preset" value="elite"><button>Only the Best</button></form>
 </div>
 <form method="post" action="/ai" class="row" style="margin-top:10px">
   <input name="note" value="{{ tune.note }}" placeholder="Note to the AI (optional)" maxlength="300" onfocus="window.__busy=true" style="flex:1;min-width:220px">
