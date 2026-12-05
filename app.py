@@ -23,6 +23,7 @@ SIZE_MULT = {"weak_long": 0.5, "weak_short": 0.5}  # everything else = 1.0
 
 client = TradingClient(API_KEY, SECRET_KEY, paper=True)
 dashboard.init(app, client)
+journal.init(client)
 job_lock = threading.Lock()   # one job at a time
 seen = {}  # dedup: key -> timestamp
 
@@ -204,6 +205,7 @@ def handle_entry(d):
         else:
             kwargs.update(order_class=OrderClass.OTO)
     order = client.submit_order(MarketOrderRequest(**kwargs))
+    journal.opened(d, order, symbol, qty, price, sl)
     ai_score.note(d, result="order submitted")
     log.info("ORDER SUBMITTED %s %s qty=%s id=%s status=%s",
              symbol, d["action"], qty, order.id, order.status)
