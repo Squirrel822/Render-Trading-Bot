@@ -13,6 +13,7 @@ from alpaca.trading.enums import QueryOrderStatus
 import ai_score
 import notify
 import webpush
+import journal
 
 log = logging.getLogger("bot")
 
