@@ -156,8 +156,6 @@ class NotifyHandler(logging.Handler):
             m = self._order.search(msg)
             if m:
                 notify(f"Order placed: {m.group(1)} {m.group(2)} x{m.group(3)}")
-            elif msg.startswith("Flattened"):
-                notify("Closed: " + msg.split(" ", 1)[1])
         except Exception:
             pass
 
