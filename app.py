@@ -167,9 +167,12 @@ def handle_entry(d):
         ai_score.record(d, mode="skipped", mult=1.0, applied=False,
                         reason="Manual qty in the alert message, so the AI step was not used")
     else:
-        raw_qty = min(equity * RISK_PCT * mult / abs(price - sl), equity * MAX_POS_PCT / price)
-        ai_mult = ai_score.review(d)
-        qty = round(raw_qty * ai_mult, 6) if is_crypto else int(raw_qty * ai_mult)
+      raw_qty = min(equity * RISK_PCT * mult / abs(price - sl), equity * MAX_POS_PCT / price)
+      ai_mult = ai_score.review(d)
+      if ai_mult <= 0:
+        ai_score.note(d, qty=0, result="skipped: AI score below minimum")
+        log.info("%s: AI score below minimum, skipped", symbol); return
+      qty = round(raw_qty * ai_mult, 6) if is_crypto else int(raw_qty * ai_mult)
 
     # ---- total exposure cap (all positions combined) ----
     used = gross_exposure()
