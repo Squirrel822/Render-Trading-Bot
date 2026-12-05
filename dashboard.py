@@ -171,6 +171,19 @@ DASH = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 </table></div>{% else %}<div class="empty">No AI decisions yet. One appears here each time an entry signal arrives.</div>{% endif %}
 </section>
 
+<div class="row" style="margin-top:12px">
+  <form method="post" action="/ai"><input type="hidden" name="preset" value="normal"><button>Normal</button></form>
+  <form method="post" action="/ai"><input type="hidden" name="preset" value="cautious"><button>Cautious</button></form>
+  <form method="post" action="/ai"><input type="hidden" name="preset" value="elite"><button>Elite only</button></form>
+</div>
+<form method="post" action="/ai" class="row" style="margin-top:10px">
+  <input name="note" value="{{ tune.note }}" placeholder="Note to the AI (optional)" maxlength="300" onfocus="window.__busy=true" style="flex:1;min-width:220px">
+  <span class="mute">Min score</span><input name="min_score" type="number" step="0.5" min="0" max="10" value="{{ tune.min_score }}" onfocus="window.__busy=true" style="width:80px">
+  <span class="mute">Size x</span><input name="size" type="number" step="0.05" min="0.1" max="1" value="{{ tune.size }}" onfocus="window.__busy=true" style="width:80px">
+  <button class="main">Save</button>
+</form>
+</section>
+
 <section class="panel"><h2>Recent orders</h2>
 {% if orders %}<div class="scroll"><table>
 <tr><th>Time (UTC)</th><th>Symbol</th><th>Side</th><th>Shares</th><th>Status</th></tr>
@@ -317,19 +330,18 @@ def init(app, client):
         log.warning("Trading %s from dashboard", "RESUMED" if state["enabled"] else "PAUSED")
         return redirect(url_for("home"))
 
-    @app.route("/notify", methods=["POST"])
+    @app.route("/ai", methods=["POST"])
     @login_required
-    def notify_settings():
+    def ai_settings():
         f = request.form
-        if f.get("mode") in notify.MODES:
-            notify.set_mode(f["mode"])
-        if "mute" in f:
+
+        def num(k):
             try:
-                notify.mute_for(float(f["mute"]))
-            except ValueError:
-                pass
-        if "test" in f:
-            notify.send_test()
+                return float(f[k])
+            except (KeyError, ValueError):
+                return None
+        ai_score.set_tune(preset=f.get("preset"), note=f.get("note"), min_score=num("min_score"), size=num("size"))
+        log.warning("AI settings changed from dashboard: %s", ai_score.info())
         return redirect(url_for("home"))
 
     @app.route("/")
@@ -353,4 +365,5 @@ def init(app, client):
             err = str(e)
         return render_template_string(DASH, css=CSS, acct=acct, positions=positions, orders=orders,
                                       err=err, enabled=state["enabled"], events=list(events),
-                                      ai=list(ai_score.decisions), ai_info=ai_score.info(), nt=notify.info(), push_key=webpush.PUBLIC)
+                                      ai=list(ai_score.decisions), ai_info=ai_score.info(), nt=notify.info(),
+                                      push_key=webpush.PUBLIC, tune=ai_score.tune)
