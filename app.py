@@ -1,4 +1,4 @@
-import os, time, hmac, threading, logging
+import os, sys, time, hmac, threading, logging, traceback
 from flask import Flask, request, jsonify
 from alpaca.common.exceptions import APIError
 from alpaca.trading.client import TradingClient
@@ -12,6 +12,12 @@ import journal
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("bot")
+import requests
+_orig_request = requests.Session.request
+def _request_with_timeout(self, *a, **kw):
+    kw.setdefault("timeout", 20)
+    return _orig_request(self, *a, **kw)
+requests.Session.request = _request_with_timeout
 app = Flask(__name__)
 
 API_KEY          = os.environ.get("ALPACA_API_KEY")
@@ -232,12 +238,23 @@ def run_job(d):
     if job_lock.locked():
         log.warning("another job is still running, %s is waiting for it", d.get("ticker"))
     with job_lock:
+        me = threading.get_ident()
+
+        def watchdog():
+            fr = sys._current_frames().get(me)
+            if fr:
+                log.error("job still running after 45s, stuck here:\n%s", "".join(traceback.format_stack(fr)[-6:]))
+        w = threading.Timer(45, watchdog)
+        w.daemon = True
+        w.start()
         try:
             process(d)
         except Exception as e:
             ai_score.note(d, result="failed: " + type(e).__name__)
             log.error("job failed: %s | %s: %s", d, type(e).__name__, e, exc_info=True)
-
+        finally:
+            w.cancel()
+          
 def submit_job(d):
     """Run the job in its own thread (no shared queue, nothing created at import time)."""
     threading.Thread(target=run_job, args=(d,), daemon=True, name="bot-job").start()
