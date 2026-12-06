@@ -229,13 +229,14 @@ def process(d):
 
 
 def run_job(d):
+    if job_lock.locked():
+        log.warning("another job is still running, %s is waiting for it", d.get("ticker"))
     with job_lock:
         try:
             process(d)
         except Exception as e:
             ai_score.note(d, result="failed: " + type(e).__name__)
             log.error("job failed: %s | %s: %s", d, type(e).__name__, e, exc_info=True)
-
 
 def submit_job(d):
     """Run the job in its own thread (no shared queue, nothing created at import time)."""
