@@ -126,7 +126,7 @@ DASH = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 <link rel="manifest" href="/manifest.webmanifest"><link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <meta name="theme-color" content="#101826"><meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="BAO Bot">
-<script>setTimeout(function(){location.reload();},30000);</script><title>BAO Bot</title><style>{{ css|safe }}</style></head><body>
+<script>setTimeout(function(){location.reload();},60000);</script><title>BAO Bot</title><style>{{ css|safe }}</style></head><body>
 <div class="wrap">
 <header>
   <h1><span>三只松鼠</span> BAO Bot</h1>
