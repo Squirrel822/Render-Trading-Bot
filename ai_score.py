@@ -1,21 +1,26 @@
-"""AI pattern score.
+"""AI pattern score, and the four risk levels.
 
 Asks Google Gemini (free tier) how closely a signal's chart matches the consolidation rules,
-on a 0.1 to 10 scale, and turns that into a position-size multiplier (score 7 -> 70% of normal size).
-Only price shape is judged. No news, no account data is sent.
+on a 0.1 to 10 scale. The score is then turned into a position size by the RISK LEVEL you picked
+on the dashboard (Aggressive, Balanced, Defensive, Perfect Setup): each level has a minimum score
+and a size scale. Gemini is asked ONCE per signal; sim.py reuses that same score to work out what
+the other three levels would have done, so the four levels are compared fairly.
 
-Every decision is also recorded in `decisions` so the dashboard can show what the AI decided.
+Only price shape (plus relative volume) is judged. No news, no account data is sent.
+Every decision is recorded in `decisions` so the dashboard can show what the AI decided.
 """
-import os, json, time, logging
-from collections import deque
+import os, json, time, logging, itertools, statistics
+from collections import deque, OrderedDict
 from datetime import datetime, timedelta, timezone
 import requests
-from alpaca.data.historical import StockHistoricalDataClient
-from alpaca.data.requests import StockBarsRequest
+from alpaca.data.historical import StockHistoricalDataClient, CryptoHistoricalDataClient
+from alpaca.data.requests import StockBarsRequest, CryptoBarsRequest
 from alpaca.data.timeframe import TimeFrame, TimeFrameUnit
 from alpaca.data.enums import DataFeed
+import minichart
 
 log = logging.getLogger("bot")
+
 
 def _clean(v):
     """Strip spaces, newlines and stray quotes that sneak in when pasting values into Render."""
@@ -27,41 +32,70 @@ MODEL      = _clean(os.environ.get("AI_MODEL", "gemini-3.8-flash"))
 if MODEL.startswith("models/"):
     MODEL = MODEL[len("models/"):]
 MODE       = os.environ.get("AI_MODE", "live").lower()        # live = apply it, shadow = log only, off = disabled
-MIN_SCORE  = float(os.environ.get("AI_MIN_SCORE", "0"))        # scores below this skip the trade (0 = never skip)
 FALLBACK   = float(os.environ.get("AI_FALLBACK_MULT", "0.5"))  # size used if the AI call fails
 BARS       = 90                                                # bars of history sent to the AI
 TIMEOUT    = float(os.environ.get("AI_TIMEOUT", "30"))        # seconds to wait for Gemini
 THINKING   = os.environ.get("AI_THINKING", "low").lower()     # Gemini thinking level: low = fast. Empty = model default
 
-# ---- live tuning from the dashboard (in memory; the env values are the starting point) ----
-tune = {"note": os.environ.get("AI_NOTE", "").strip()[:300],
-        "min_score": MIN_SCORE,
-        "size": float(os.environ.get("AI_SIZE_SCALE", "1"))}
-_defaults = dict(tune)
-PRESETS = {
-    "normal":   _defaults,
-    "cautious": dict(note="Volatility is high today. Be stricter with loose, wide or choppy consolidations.",
-                     min_score=5.0, size=0.5),
-    "elite":    dict(note="Only the very best setups deserve a high score. Be harsh.",
-                     min_score=8.0, size=1.0),
-}
+_data   = StockHistoricalDataClient(os.environ.get("ALPACA_API_KEY"), os.environ.get("ALPACA_SECRET_KEY"))
+_crypto = CryptoHistoricalDataClient(os.environ.get("ALPACA_API_KEY"), os.environ.get("ALPACA_SECRET_KEY"))
+
+# ---------------- the four risk levels (edit the numbers here) ----------------
+# min_score: the AI score a setup needs to be traded at all.   size: extra scale on the position size.
+# Final size = normal size x (score / 10) x size.   Higher risk averseness = pickier and smaller.
+LEVELS = [
+    dict(key="aggressive", name="Aggressive",    aversion=25,  min_score=3.0, size=1.00),
+    dict(key="balanced",   name="Balanced",      aversion=50,  min_score=5.0, size=0.75),
+    dict(key="defensive",  name="Defensive",     aversion=75,  min_score=7.0, size=0.50),
+    dict(key="perfect",    name="Perfect Setup", aversion=100, min_score=8.5, size=0.25),
+]
+BY_KEY = {L["key"]: L for L in LEVELS}
+
+# live selection, changed from the dashboard (in memory; AI_LEVEL in Render is the starting point)
+tune = {"level": "balanced", "note": os.environ.get("AI_NOTE", "").strip()[:300], "min_score": 0.0, "size": 1.0}
+
+
+def _apply(key):
+    L = BY_KEY.get(key) or BY_KEY["balanced"]
+    tune.update(level=L["key"], min_score=L["min_score"], size=L["size"])
+
+
+_apply(os.environ.get("AI_LEVEL", "balanced").strip().lower())
+
+
+def level():
+    return BY_KEY[tune["level"]]
+
 
 def set_tune(preset=None, note=None, min_score=None, size=None):
-    if preset in PRESETS:
-        tune.update(PRESETS[preset])
-        return
+    """preset = a level key. min_score and size are ignored now (each level fixes them) but are
+    still accepted so the dashboard's /ai route keeps working unchanged."""
+    if preset in BY_KEY:
+        _apply(preset)
     if note is not None:
         tune["note"] = note.strip()[:300]
-    if min_score is not None:
-        tune["min_score"] = min(max(min_score, 0.0), 10.0)
-    if size is not None:
-        tune["size"] = min(max(size, 0.1), 1.0)    # capped at 1 so it can never exceed the position-size limit
 
-_data = StockHistoricalDataClient(os.environ.get("ALPACA_API_KEY"), os.environ.get("ALPACA_SECRET_KEY"))
+
+def label():
+    """Short name of the level in force right now. The journal groups real trades by this."""
+    if MODE != "live" or not GEMINI_KEY:
+        return "no AI sizing"
+    return level()["name"]
+
+
+def level_decision(score, L, raw_qty, is_crypto):
+    """What one level does with a score. Returns (taken, shares). 'shares' is the size the level
+    would use even if it skips, so a skipped trade can still be judged afterwards."""
+    q = raw_qty * score / 10.0 * L["size"]
+    q = round(q, 6) if is_crypto else int(q)
+    return (score >= L["min_score"] and q > 0), q
+
 
 # ---- decision history (shown on the dashboard; lives in memory, resets on restart) ----
 decisions = deque(maxlen=50)
 _recs = {}
+_charts = OrderedDict()          # chart id -> SVG text (built when the decision is made, sent only when asked for)
+_ids = itertools.count(1)
 
 
 def _key(d):
@@ -75,8 +109,9 @@ def record(d, **kw):
                side="LONG" if d.get("action") == "buy" else "SHORT",
                signal=d.get("signal", ""), mode=MODE,
                score=None, mult=None, applied=False, reason="", error="",
-               qty=None, result="pending",
-               cfg=f"min {tune['min_score']:g} · size x{tune['size']:g}" + (f" · note: {tune['note']}" if tune["note"] else ""))
+               qty=None, result="pending", rid="",
+               cfg=f"{level()['name']} · min {tune['min_score']:g} · size x{tune['size']:g}"
+                   + (f" · note: {tune['note']}" if tune["note"] else ""))
     rec.update(kw)
     decisions.appendleft(rec)
     _recs[_key(d)] = rec
@@ -90,27 +125,54 @@ def note(d, **kw):
     rec = _recs.get(_key(d))
     if rec:
         rec.update(kw)
+
+
 def get(d):
     """The decision record for this signal (empty dict if none)."""
     return _recs.get(_key(d)) or {}
 
 
-def label():
-    """Short name of the settings in force right now. The journal groups trades by this."""
-    if MODE != "live" or not GEMINI_KEY:
-        return "no AI sizing"
-    return f"min {tune['min_score']:g} · size x{tune['size']:g}"
+def chart(rid):
+    """The mini chart for one decision (empty string if it is gone, e.g. after a restart)."""
+    return _charts.get(str(rid), "")
+
+
+def _make_chart(d, bars):
+    """Build the mini chart once and keep it in memory. Never raises. Returns its id, or ''."""
+    if len(bars) < 2:
+        return ""
+    try:
+        def f(k):
+            try:
+                return None if d.get(k) in (None, "") else float(d[k])
+            except (TypeError, ValueError):
+                return None
+        svg = minichart.svg([float(b.close) for b in bars], f("cons_hi"), f("cons_lo"),
+                            d.get("cons_len") or 0, f("sl"), f("tp"))
+    except Exception as e:
+        log.info("AI chart skipped (%s)", e)
+        return ""
+    if not svg:
+        return ""
+    rid = str(next(_ids))
+    _charts[rid] = svg
+    while len(_charts) > 60:
+        _charts.popitem(last=False)
+    return rid
+
 
 def info():
     """One-line description of the AI settings, for the dashboard."""
-    return (f"Mode: {MODE} · Model: {MODEL} · Gemini key: {'set' if GEMINI_KEY else 'MISSING'}"
-            f" · Min score: {MIN_SCORE:g} · Fallback size: x{FALLBACK:g}"
-            f" · Thinking: {THINKING or 'default'} · Timeout: {TIMEOUT:g}s")
+    L = level()
+    return (f"Mode: {MODE} · Level: {L['name']} (min score {tune['min_score']:g}, size x{tune['size']:g})"
+            f" · Model: {MODEL} · Gemini key: {'set' if GEMINI_KEY else 'MISSING'}"
+            f" · Fallback size: x{FALLBACK:g} · Thinking: {THINKING or 'default'} · Timeout: {TIMEOUT:g}s")
 
 
-SYSTEM = """You grade chart setups for a rules-based trading system. Judge ONLY the price shape. Ignore news, fundamentals and your opinion of the company.
+SYSTEM = """You grade chart setups for a rules-based trading system. Judge the price shape first. Ignore news, fundamentals and your opinion of the company.
 LONG pattern: a clear prior DOWNTREND (ideally steeper just before the box), then a tight sideways CONSOLIDATION (roughly flat top and bottom, several touches, price stays inside the range), then a bar breaking up out of it.
 SHORT pattern: the mirror image. A clear prior UPTREND (ideally accelerating), a tight top consolidation, then a break down.
+Each bar also has a relative volume (1.00 = this window's median). Treat volume as supporting evidence only: volume that dries up inside the box and expands on the breakout bar makes a setup more convincing, a breakout on weak volume makes it less convincing. Never let volume outweigh the price shape.
 Score 0.1 to 10 for how closely the chart matches the pattern for the requested direction:
 9-10 textbook. 6-8 recognizable with one weak element. 3-5 marginal (choppy, drifting, too wide, or weak trend). 0.1-2 does not resemble it (no prior trend, price trending straight through the box, or random chop).
 Use the full range. Reply with JSON only: {"score": <number>, "reason": "<max 25 words>"}"""
@@ -129,13 +191,25 @@ def _tf(tf):
     return TimeFrame.Day, 390
 
 
-def _bars(symbol, tf):
-    """Daily/intraday bars for the AI. Tries the free IEX feed first; if that returns too few bars
-    (thinly traded tickers), retries with the SIP feed using data at least 16 minutes old."""
+def _bars(d, tf):
+    """Bars for the AI. Stocks: the free IEX feed first, then SIP data at least 16 minutes old if IEX
+    returns too few bars. Crypto: Alpaca's crypto data (needs the order symbol, like BTC/USD)."""
+    symbol = d.get("_sym") or d["ticker"]
+    is_crypto = bool(d.get("_crypto"))
     frame, mins = _tf(tf)
-    days = int(BARS * mins / 390 * 1.5) + 4
+    if is_crypto:
+        mins = {390: 1440, 1950: 10080}.get(mins, mins)      # crypto trades 24/7
+    days = int(BARS * mins / (1440 if is_crypto else 390) * 1.5) + 4
     now = datetime.now(timezone.utc)
     start = now - timedelta(days=days)
+    if is_crypto:
+        try:
+            bars = _crypto.get_crypto_bars(CryptoBarsRequest(symbol_or_symbols=symbol, timeframe=frame,
+                                                             start=start)).data.get(symbol, [])
+        except Exception as e:
+            log.info("AI %s: crypto bars request failed (%s)", symbol, e)
+            bars = []
+        return bars[-BARS:]
     bars = []
     for feed, end in ((DataFeed.IEX, None), (DataFeed.SIP, now - timedelta(minutes=16))):
         try:
@@ -153,16 +227,22 @@ def _bars(symbol, tf):
 
 def _prompt(d, bars):
     n = len(bars)
-    rows = "\n".join(f"{i - n + 1} {b.open:.2f} {b.high:.2f} {b.low:.2f} {b.close:.2f}" for i, b in enumerate(bars))
+    vols = [float(b.volume or 0) for b in bars]
+    med = statistics.median(vols) if vols else 0.0
+    rel = [(v / med if med > 0 else 1.0) for v in vols]          # volume relative to the window's median
+    rows = "\n".join(f"{i - n + 1} {b.open:.2f} {b.high:.2f} {b.low:.2f} {b.close:.2f} {rel[i]:.2f}"
+                     for i, b in enumerate(bars))
     if d.get("cons_hi") is not None and d.get("cons_lo") is not None:
         box = (f"The indicator drew a consolidation box over the last {int(float(d.get('cons_len') or 0))} bars "
                f"before the signal: top {d['cons_hi']}, bottom {d['cons_lo']}.")
     else:
         box = "The indicator did NOT find a consolidation box."
     side = "LONG" if d["action"] == "buy" else "SHORT"
-    note = (f"\nOperator note for this session (apply it where relevant, but still judge the price shape): "
-            f"{tune['note']}") if tune["note"] else ""
-    return (f"Direction: {side}. {box}{note}\nBars (index 0 = most recent; columns: index open high low close):\n{rows}")
+    note_txt = (f"\nOperator note for this session (apply it where relevant, but still judge the price shape): "
+                f"{tune['note']}") if tune["note"] else ""
+    return (f"Direction: {side}. {box}{note_txt}\nBars (index 0 = most recent; columns: index open high low close "
+            f"volume, where volume is relative to this window's median and 1.00 = typical):\n{rows}")
+
 
 def _ask(prompt):
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{MODEL}:generateContent"
@@ -186,14 +266,16 @@ def _ask(prompt):
 
 
 def review(d):
-    """Returns the size multiplier (0 to 1) to apply to the rule-based share count."""
+    """Returns the size multiplier (0 to 1) for the SELECTED level, to apply to the rule-based share count.
+    The AI score itself is kept in the decision record so sim.py can reuse it for the other three levels."""
     if MODE == "off" or not GEMINI_KEY:
         record(d, mult=1.0, applied=False,
                reason="AI is switched off (AI_MODE=off)" if MODE == "off" else "No GEMINI_API_KEY set on the server")
         return 1.0
-    sym = d["ticker"]
+    sym = d.get("_sym") or d["ticker"]
+    bars = []
     try:
-        bars = _bars(sym, d.get("tf", "D"))
+        bars = _bars(d, d.get("tf", "D"))
         if len(bars) < 20:
             raise ValueError(f"only {len(bars)} bars found for {sym} on timeframe {d.get('tf', 'D')}, need 20")
         score, why = _ask(_prompt(d, bars))
@@ -202,10 +284,10 @@ def review(d):
         fb = FALLBACK if MODE == "live" else 1.0
         log.warning("AI %s: failed (%s), using x%.2f", sym, e, fb)
         record(d, mult=fb, applied=(MODE == "live"), error=str(e)[:160],
-               reason="AI call failed, so the fallback size was used")
+               reason="AI call failed, so the fallback size was used", rid=_make_chart(d, bars))
         return fb
     mult = 0.0 if score < tune["min_score"] else score / 10.0 * tune["size"]
     tag = "" if MODE == "live" else " (shadow, not applied)"
-    log.info("AI %s %s: score %.1f/10 -> x%.2f%s | %s", sym, d["action"], score, mult, tag, why)
-    record(d, score=score, mult=mult, applied=(MODE == "live"), reason=why)
+    log.info("AI %s %s: score %.1f/10 -> x%.2f%s [%s] | %s", sym, d["action"], score, mult, tag, level()["name"], why)
+    record(d, score=score, mult=mult, applied=(MODE == "live"), reason=why, rid=_make_chart(d, bars))
     return mult if MODE == "live" else 1.0
