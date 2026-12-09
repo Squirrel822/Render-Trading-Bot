@@ -9,6 +9,7 @@ from alpaca.trading.enums import OrderSide, TimeInForce, OrderClass, QueryOrderS
 import dashboard
 import ai_score
 import journal
+import sim
 
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -32,6 +33,7 @@ SIZE_MULT = {"weak_long": 0.5, "weak_short": 0.5}  # everything else = 1.0
 client = TradingClient(API_KEY, SECRET_KEY, paper=True)
 dashboard.init(app, client)
 journal.init(client)
+sim.init()
 job_lock = threading.Lock()   # one job at a time
 seen = {}  # dedup: key -> timestamp
 
@@ -118,6 +120,7 @@ def handle_close(d):
 def handle_entry(d):
     log.info("handle_entry v3 running for %s", d.get("ticker"))
     symbol, pos_sym, is_crypto = norm(d["ticker"])
+    d["_sym"], d["_crypto"] = symbol, is_crypto
     is_long = d["action"] == "buy"
     side = "long" if is_long else "short"
 
@@ -176,13 +179,14 @@ def handle_entry(d):
         ai_score.record(d, mode="skipped", mult=1.0, applied=False,
                         reason="Manual qty in the alert message, so the AI step was not used")
     else:
-      raw_qty = min(equity * RISK_PCT * mult / abs(price - sl), equity * MAX_POS_PCT / price)
-      ai_mult = ai_score.review(d)
-      if ai_mult <= 0:
-        ai_score.note(d, qty=0, result="skipped: AI score below minimum")
-        log.info("%s: AI score below minimum, skipped", symbol); return
-      qty = round(raw_qty * ai_mult, 6) if is_crypto else int(raw_qty * ai_mult)
-
+        raw_qty = min(equity * RISK_PCT * mult / abs(price - sl), equity * MAX_POS_PCT / price)
+        ai_mult = ai_score.review(d)
+        sim.add(d, symbol, is_crypto, price, sl, tp, raw_qty, equity)
+        if ai_mult <= 0:
+            ai_score.note(d, qty=0, result="skipped: AI score below minimum")
+            log.info("%s: AI score below minimum, skipped", symbol); return
+        qty = round(raw_qty * ai_mult, 6) if is_crypto else int(raw_qty * ai_mult)
+      
     # ---- total exposure cap (all positions combined) ----
     used = gross_exposure()
     room = equity * MAX_EXPOSURE_PCT - used
