@@ -400,7 +400,8 @@ def init(app, client):
     @login_required
     def ai_settings():
         f = request.form
-
+        return redirect(url_for("settings"))
+    
     @app.route("/panic", methods=["POST"])
     @login_required
     def panic():
