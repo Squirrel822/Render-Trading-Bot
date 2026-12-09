@@ -31,10 +31,14 @@ _client = None
 def _now():
     return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
 
-
 def _parse(s):
-    return datetime.strptime(s, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
-
+    s = str(s).strip()
+    for f in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S.%fZ", "%Y-%m-%dT%H:%M:%SZ"):
+        try:
+            return datetime.strptime(s, f).replace(tzinfo=timezone.utc)
+        except ValueError:
+            pass
+    raise ValueError(f"unrecognised time format: {s}")
 
 def _num(v):
     try:
@@ -81,6 +85,12 @@ def _load():
             t = {c: x.get(c, "") for c in COLS}
             for k in ("qty", "entry", "exit", "pnl", "r", "score", "sl"):
                 t[k] = _num(t[k])
+            for k in ("opened_utc", "closed_utc"):
+                if t[k]:
+                    try:
+                        t[k] = _parse(t[k]).strftime("%Y-%m-%d %H:%M:%S")
+                    except ValueError:
+                        pass
             t["id"] = str(t["id"])
             trades[t["id"]] = t
     log.info("journal: loaded %d trades from the sheet", len(rows))
