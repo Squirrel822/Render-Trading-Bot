@@ -275,3 +275,78 @@ def csv_text():
     for t in rows:
         w.writerow(["" if t.get(c) is None else t.get(c) for c in COLS])
     return buf.getvalue()
+
+def xlsx_bytes():
+    """A formatted Excel workbook: a Trades tab (green wins, red losses, yellow open) and a Summary tab."""
+    from openpyxl import Workbook
+    from openpyxl.styles import PatternFill, Font, Alignment
+
+    def fill(hex_):
+        return PatternFill("solid", fgColor=hex_)
+    HEAD, WIN, LOSS, OPEN, GREY = fill("1F2A44"), fill("C6EFCE"), fill("FFC7CE"), fill("FFF2CC"), fill("EDEDED")
+    white = Font(bold=True, color="FFFFFF")
+
+    def style_head(ws, row=1):
+        for c in ws[row]:
+            c.fill, c.font, c.alignment = HEAD, white, Alignment(horizontal="center")
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Trades"
+    ws.append(COLS)
+    style_head(ws)
+    with _lock:
+        rows = sorted(trades.values(), key=lambda t: t["opened_utc"] or "")
+    fmt = {"entry": "#,##0.00", "exit": "#,##0.00", "sl": "#,##0.00",
+           "pnl": "+#,##0.00;-#,##0.00;0.00", "r": "+0.00;-0.00;0.00", "score": "0.0",
+           "opened_utc": "yyyy-mm-dd hh:mm", "closed_utc": "yyyy-mm-dd hh:mm"}
+    for t in rows:
+        vals = []
+        for c in COLS:
+            v = t.get(c)
+            if c in ("opened_utc", "closed_utc") and v:
+                try:
+                    v = _parse(v).replace(tzinfo=None)
+                except ValueError:
+                    pass
+            if isinstance(v, str) and v[:1] in ("=", "+", "-", "@"):
+                v = " " + v                       # stops Excel reading text as a formula
+            vals.append("" if v is None else v)
+        ws.append(vals)
+        if t["status"] == "closed" and t["pnl"] is not None:
+            bg = WIN if t["pnl"] > 0 else LOSS if t["pnl"] < 0 else GREY
+        else:
+            bg = OPEN if t["status"] == "open" else GREY
+        for cell in ws[ws.max_row]:
+            cell.fill = bg
+        for c, f in fmt.items():
+            ws.cell(row=ws.max_row, column=COLS.index(c) + 1).number_format = f
+    for i, w in enumerate([18, 9, 17, 17, 11, 7, 10, 11, 11, 10, 8, 7, 22, 12, 11, 12, 60], 1):
+        ws.column_dimensions[ws.cell(row=1, column=i).column_letter].width = w
+    ws.freeze_panes = "A2"
+    ws.auto_filter.ref = ws.dimensions
+
+    sm = wb.create_sheet("Summary")
+    by_preset, by_score = summary()
+    r = 1
+    for title, label, data in (("By setting", "Setting", by_preset), ("By AI score", "AI score", by_score)):
+        sm.cell(row=r, column=1, value=title).font = Font(bold=True, size=13)
+        sm.append([label, "Trades", "Win rate", "Total P/L", "Avg R"])
+        style_head(sm, sm.max_row)
+        for g in data:
+            sm.append([g["name"], g["n"], g["win"] / 100.0, g["pnl"], g["avg_r"]])
+            row = sm.max_row
+            sm.cell(row=row, column=3).number_format = "0%"
+            sm.cell(row=row, column=4).number_format = "+#,##0.00;-#,##0.00;0.00"
+            sm.cell(row=row, column=5).number_format = "+0.00;-0.00;0.00"
+            for col in range(1, 6):
+                sm.cell(row=row, column=col).fill = WIN if g["pnl"] > 0 else LOSS if g["pnl"] < 0 else GREY
+        sm.append([])
+        r = sm.max_row + 1
+    sm.column_dimensions["A"].width = 26
+    for col in "BCDE":
+        sm.column_dimensions[col].width = 12
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
