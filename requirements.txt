@@ -2,3 +2,4 @@ flask
 alpaca-py
 gunicorn
 cryptography
+openpyxl
