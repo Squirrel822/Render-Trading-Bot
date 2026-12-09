@@ -1,3 +1,4 @@
+import netrc 
 import os, sys, time, hmac, threading, logging, traceback
 from flask import Flask, request, jsonify
 from alpaca.common.exceptions import APIError
