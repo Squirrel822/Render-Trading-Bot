@@ -14,6 +14,8 @@ import ai_score
 import notify
 import webpush
 import journal
+import xlsx_report
+
 
 log = logging.getLogger("bot")
 
@@ -100,6 +102,7 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--amber);outline-
 button.main{background:var(--amber);color:#1b1405;border-color:var(--amber);font-weight:650}
 button.danger{border-color:var(--loss);color:var(--loss)}
 a.gear{font-size:20px;line-height:1;padding:7px 11px;border:1px solid var(--line);border-radius:8px;color:var(--text);text-decoration:none}a.gear:hover{border-color:var(--amber)}
+button.mini{padding:4px 10px;font-size:12px}
 .login{min-height:100vh;display:grid;place-items:center;padding:18px}
 .login form{width:100%;max-width:340px;background:var(--panel);padding:28px;border-radius:12px;display:grid;gap:12px}
 .login h1{font-size:22px}
@@ -126,7 +129,23 @@ DASH = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 <link rel="manifest" href="/manifest.webmanifest"><link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <meta name="theme-color" content="#101826"><meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="BAO Bot">
-<script>setTimeout(function(){location.reload();},60000);</script><title>BAO Bot</title><style>{{ css|safe }}</style></head><body>
+<script>
+window.__open=0;
+setInterval(function(){ if(!window.__open && !document.hidden){ location.reload(); } },30000);
+function toggleChart(id,btn){
+  var box=document.getElementById('ch-'+id);
+  if(!box.hidden){ box.hidden=true; btn.textContent='Show Image'; window.__open--; return; }
+  box.hidden=false; btn.textContent='Hide Image'; window.__open++;
+  if(!box.dataset.loaded){
+    box.textContent='Loading...';
+    fetch('/aichart/'+id,{credentials:'same-origin'})
+      .then(function(r){ return r.ok ? r.text() : Promise.reject(); })
+      .then(function(t){ box.innerHTML=t; box.dataset.loaded='1'; })
+      .catch(function(){ box.textContent='Chart not available (the service may have restarted).'; });
+  }
+}
+</script>
+<title>BAO Bot</title><style>{{ css|safe }}</style></head><body>
 <div class="wrap">
 <header>
   <h1><span>三只松鼠</span> BAO Bot</h1>
@@ -170,7 +189,8 @@ DASH = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 <td>{% if a.mult is not none %}x{{ '%.2f'|format(a.mult) }}{% if not a.applied %} <span class="mute">(not applied)</span>{% endif %}{% else %}–{% endif %}</td>
 <td>{{ a.qty if a.qty is not none else '–' }}</td>
 <td>{{ a.result }}</td></tr>
-<tr><td colspan="7" class="why">{{ a.reason }}{% if a.error %} · error: {{ a.error }}{% endif %}</td></tr>{% endfor %}
+<tr><td colspan="7" class="why">{{ a.reason }}{% if a.error %} · error: {{ a.error }}{% endif %}
+{% if a.rid %}<div style="margin-top:6px"><button type="button" class="mini" onclick="toggleChart('{{ a.rid }}', this)">Show Image</button><div id="ch-{{ a.rid }}" hidden style="margin-top:8px"></div></div>{% endif %}</td></tr>{% endfor %}
 </table></div>{% else %}<div class="empty">No AI decisions yet. One appears here each time an entry signal arrives.</div>{% endif %}
 </section>
 
@@ -230,18 +250,18 @@ SETTINGS = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 </div>
 </section>
 
-<section class="panel"><h2>AI settings</h2>
+<section class="panel"><h2>AI risk level</h2>
 <div class="aiinfo">{{ ai_info }}</div>
 <div class="row">
-  <form method="post" action="/ai"><input type="hidden" name="preset" value="normal"><button>Normal</button></form>
-  <form method="post" action="/ai"><input type="hidden" name="preset" value="cautious"><button>Cautious</button></form>
-  <form method="post" action="/ai"><input type="hidden" name="preset" value="elite"><button>Elite only</button></form>
+{% for L in levels %}<form method="post" action="/ai"><input type="hidden" name="preset" value="{{ L.key }}"><button class="{{ 'main' if tune.level == L.key else '' }}">{{ L.name }}</button></form>{% endfor %}
 </div>
-<form method="post" action="/ai" class="row" style="margin-top:10px">
-  <input name="note" value="{{ tune.note }}" placeholder="Note to the AI (optional)" maxlength="300" style="flex:1;min-width:220px">
-  <span class="mute">Min score</span><input name="min_score" type="number" step="0.5" min="0" max="10" value="{{ tune.min_score }}" style="width:80px">
-  <span class="mute">Size x</span><input name="size" type="number" step="0.05" min="0.1" max="1" value="{{ tune.size }}" style="width:80px">
-  <button class="main">Save</button>
+<div class="scroll" style="margin-top:12px"><table>
+<tr><th>Level</th><th>Risk averseness</th><th>Min AI score</th><th>Position size</th></tr>
+{% for L in levels %}<tr><td>{{ L.name }}</td><td>{{ L.aversion }}</td><td>{{ '%g'|format(L.min_score) }}</td><td>x{{ '%.2f'|format(L.size) }}</td></tr>{% endfor %}
+</table></div>
+<form method="post" action="/ai" class="row" style="margin-top:12px">
+  <input name="note" value="{{ tune.note }}" placeholder="Note to the AI (optional, applies to all four levels)" maxlength="300" style="flex:1;min-width:220px">
+  <button class="main">Save note</button>
 </form>
 </section>
 
@@ -435,16 +455,23 @@ def init(app, client):
         by_preset, by_score = journal.summary()
         return render_template_string(SETTINGS, css=CSS, nt=notify.info(), push_key=webpush.PUBLIC,
                                       tune=ai_score.tune, ai_info=ai_score.info(),
-                                      chart=journal.chart_svg(metric), metric=metric,
+                                      chart=journal.chart_svg(metric), metric=metric, levels=ai_score.LEVELS,
                                       by_preset=by_preset, by_score=by_score, recent=journal.recent(10))
 
     @app.route("/journal.xlsx")
     @login_required
     def journal_xlsx():
-        return Response(journal.xlsx_bytes(),
+        return Response(xlsx_report.build(),
                         mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                        headers={"Content-Disposition": "attachment; filename=journal.xlsx"})
+                        headers={"Content-Disposition": "attachment; filename=bao-bot-report.xlsx"})
 
+    @app.route("/aichart/<rid>")
+    @login_required
+    def ai_chart(rid):
+        svg = ai_score.chart(rid)
+        if not svg:
+            return "", 404
+        return Response(svg, mimetype="image/svg+xml")
     @app.route("/")
     @login_required
     def home():
