@@ -323,6 +323,7 @@ SETTINGS = """<!doctype html><html lang="en"><head><meta charset="utf-8">
   <a href="/settings?m=pnl"><button type="button" class="{{ 'main' if metric == 'pnl' else '' }}">Profit ($)</button></a>
   <a href="/settings?m=r"><button type="button" class="{{ 'main' if metric == 'r' else '' }}">Risk units (R)</button></a>
   <a href="/journal.csv"><button type="button">Download CSV</button></a>
+  <a href="/journal.xlsx"><button type="button">Download Excel</button></a>
 </div>
 {% if chart %}{{ chart|safe }}
 <div class="aiinfo">Each line is one setting. The x-axis is the trade number within that setting.</div>
@@ -435,6 +436,13 @@ def init(app, client):
                                       tune=ai_score.tune, ai_info=ai_score.info(),
                                       chart=journal.chart_svg(metric), metric=metric,
                                       by_preset=by_preset, by_score=by_score, recent=journal.recent(10))
+
+    @app.route("/journal.xlsx")
+    @login_required
+    def journal_xlsx():
+        return Response(journal.xlsx_bytes(),
+                        mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        headers={"Content-Disposition": "attachment; filename=journal.xlsx"})
 
     @app.route("/")
     @login_required
