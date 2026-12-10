@@ -365,6 +365,7 @@ def _write_dashboard(ws, sigs, per_level, stats, live_key):
 # ---------------- entry point ----------------
 def build():
     """The finished workbook as bytes."""
+    sim.reload()
     sigs = sim.snapshot()
     live_key = ai_score.tune["level"]
     per_level = [_level_rows(sigs, L) for L in ai_score.LEVELS]
