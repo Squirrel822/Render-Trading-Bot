@@ -1,4 +1,5 @@
-"""The Excel report: a Main Dashboard (graphs, key numbers, one-sentence takeaways) and one data sheet
+"""xlsx_report.py:
+The Excel report: a Main Dashboard (graphs, key numbers, one-sentence takeaways) and one data sheet
 for each of the four risk levels. Built on the fly from the simulation data in sim.py, so the file is
 always a fresh snapshot. Nothing is stored on the server.
 """
