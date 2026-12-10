@@ -1,10 +1,11 @@
 import netrc 
+import notify
+from datetime import datetime, timedelta, timezone
 import os, sys, time, hmac, threading, logging, traceback
 from flask import Flask, request, jsonify
 from alpaca.common.exceptions import APIError
 from alpaca.trading.client import TradingClient
-from alpaca.trading.requests import (MarketOrderRequest, TakeProfitRequest,
-                                     StopLossRequest, GetOrdersRequest)
+from alpaca.trading.requests import (MarketOrderRequest, TakeProfitRequest, StopLossRequest, GetOrdersRequest)
 from alpaca.trading.enums import OrderSide, TimeInForce, OrderClass, QueryOrderStatus
 import dashboard
 import ai_score
@@ -115,6 +116,49 @@ def handle_close(d):
         log.info("close %s: position is on the other side, ignoring", symbol)
         return
     flatten(pos_sym, symbol)
+
+# ---------------- end-of-day exit ----------------
+EOD_MIN    = float(os.environ.get("EOD_MINUTES_BEFORE_CLOSE", "1"))   # 1 = 3:59 PM ET / 2:59 PM Central on a normal day
+EOD_CRYPTO = os.environ.get("EOD_CLOSE_CRYPTO", "false").lower() == "true"
+
+
+def eod_time(clock):
+    """When today's end-of-day exit happens. Uses Alpaca's real close, so half days are handled."""
+    return clock.next_close - timedelta(minutes=EOD_MIN)
+
+
+def eod_loop():
+    done_day, tries = None, 0
+    while True:
+        time.sleep(15)
+        try:
+            clock = client.get_clock()
+            if not clock.is_open:
+                continue
+            day = clock.next_close.date()
+            if day != done_day and tries and clock.timestamp < eod_time(clock):
+                tries = 0                                   # new day, reset the retry count
+            if day == done_day or clock.timestamp < eod_time(clock):
+                continue
+            with job_lock:                                  # waits for any running entry to finish first
+                todo = [p for p in client.get_all_positions()
+                        if EOD_CRYPTO or str(getattr(p.asset_class, "value", p.asset_class)) != "crypto"]
+                if todo:
+                    log.warning("End of day: closing %d position(s): %s",
+                                len(todo), ", ".join(p.symbol for p in todo))
+                left = [p.symbol for p in todo if not flatten(p.symbol, norm(p.symbol)[0])]
+            tries += 1
+            if left and tries < 3:
+                continue                                    # try the stuck ones again in 15 s
+            done_day = day
+            if todo:
+                notify.notify(f"End of day: closed {len(todo) - len(left)} of {len(todo)} position(s)",
+                              problem=bool(left))
+        except Exception as e:
+            log.warning("End-of-day check failed (%s), retrying", e)
+
+
+threading.Thread(target=eod_loop, daemon=True, name="eod").start()
 
 
 def handle_entry(d):
