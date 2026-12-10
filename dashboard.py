@@ -1,5 +1,4 @@
 """Login-protected dashboard for the trading bot.
-
 Public routes : /health (uptime pings), /webhook (still guarded by the webhook passphrase, lives in app.py)
 Private routes: /  /login  /logout  /toggle  (everything else)
 """
