@@ -252,3 +252,8 @@ def snapshot():
     """A copy of every signal, oldest first."""
     with _lock:
         return [dict(s) for s in sorted(signals.values(), key=lambda s: s["opened_utc"])]
+
+
+def reload():
+    """Re-read the Signals tab and add anything missing from memory (already-loaded ids are skipped)."""
+    _load()
