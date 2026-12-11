@@ -19,7 +19,7 @@ SHEET_SECRET = os.environ.get("SHEET_SECRET", "").strip()
 POLL         = float(os.environ.get("JOURNAL_POLL_SECONDS", "45"))
 
 COLS = ["id", "status", "opened_utc", "closed_utc", "symbol", "side", "qty", "entry", "exit", "pnl", "r",
-        "score", "preset", "signal", "sl", "exit_reason", "ai_reason"]
+        "score", "preset", "signal", "sl", "exit_reason", "ai_reason", "sector", "sector_note"]
 PALETTE = ["#f5b942", "#2dd4bf", "#ff6b6b", "#8ab4ff", "#c792ea", "#9ece6a"]
 BUCKETS = ["9+", "7 to 8.9", "5 to 6.9", "under 5", "no score"]
 
@@ -96,6 +96,11 @@ def _load():
     log.info("journal: loaded %d trades from the sheet", len(rows))
 
 
+def _etf(txt):
+    """'XLK +3.2% over 20 days, ...' -> 'XLK'. Empty when there was no sector match."""
+    w = str(txt).split(" ", 1)[0]
+    return w if w.startswith("XL") and w.isalpha() and w.isupper() else ""
+
 # ---------------- recording ----------------
 def opened(d, order, symbol, qty, price, sl):
     """Call right after an entry order is submitted. Never raises."""
@@ -108,6 +113,7 @@ def opened(d, order, symbol, qty, price, sl):
                  preset="manual qty" if manual else ai_score.label(),
                  signal=d.get("signal", ""), sl=sl, exit_reason="",
                  ai_reason=str(rec.get("reason", ""))[:150])
+                 sector=_etf(rec.get("sector", "")), sector_note=str(rec.get("sector", ""))[:150])
         with _lock:
             trades[t["id"]] = t
         _push(t)
@@ -360,3 +366,15 @@ def xlsx_bytes():
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
+
+def all_trades():
+    with _lock:
+        return sorted((dict(t) for t in trades.values()), key=lambda t: t["opened_utc"] or "", reverse=True)
+
+
+def by_sector():
+    """Closed trades grouped by the sector ETF they were matched to."""
+    g = {}
+    for t in closed():
+        g.setdefault(t.get("sector") or "no sector", []).append(t)
+    return [_stats(k, v) for k, v in sorted(g.items())]
