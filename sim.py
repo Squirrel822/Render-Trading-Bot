@@ -133,6 +133,8 @@ def add(d, symbol, is_crypto, price, sl, tp, raw_qty, equity):
     """Call once per entry signal, right after ai_score.review(d). Never raises.
     raw_qty is the rule-based share count BEFORE any AI scaling."""
     try:
+        if MODE == "off":
+            return
         rec = ai_score.get(d)
         score = rec.get("score")
         if score is None:
