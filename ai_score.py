@@ -7,9 +7,10 @@ and a size scale. Gemini is asked ONCE per signal; sim.py reuses that same score
 the other three levels would have done, so the four levels are compared fairly.
 
 Only price shape (plus relative volume) is judged. No news, no account data is sent.
-Every decision is recorded in `decisions` so the dashboard can show what the AI decided.
+Every decision is recorded in `decisions` so the dashboard can show what the AI decided, and saved to the
+"Decisions" tab of your Google Sheet (with its mini chart) so the list survives restarts.
 """
-import os, json, time, logging, itertools, statistics
+import os, json, time, logging, itertools, statistics, threading
 from collections import deque, OrderedDict
 from datetime import datetime, timedelta, timezone
 import requests
@@ -28,14 +29,21 @@ def _clean(v):
 
 
 GEMINI_KEY = _clean(os.environ.get("GEMINI_API_KEY", ""))
-MODEL      = _clean(os.environ.get("AI_MODEL", "gemini-3.8-flash"))
+MODEL      = _clean(os.environ.get("AI_MODEL", "gemini-3.5-flash-lite"))
 if MODEL.startswith("models/"):
     MODEL = MODEL[len("models/"):]
 MODE       = os.environ.get("AI_MODE", "live").lower()        # live = apply it, shadow = log only, off = disabled
 FALLBACK   = float(os.environ.get("AI_FALLBACK_MULT", "0.5"))  # size used if the AI call fails
 BARS       = 90                                                # bars of history sent to the AI
 TIMEOUT    = float(os.environ.get("AI_TIMEOUT", "30"))        # seconds to wait for Gemini
-THINKING   = os.environ.get("AI_THINKING", "low").lower()     # Gemini thinking level: low = fast. Empty = model default
+THINKING   = os.environ.get("AI_THINKING", "minimal").lower() # Gemini thinking level: minimal = fastest. Empty = model default
+
+SHEET_URL    = os.environ.get("SHEET_URL", "").strip()
+SHEET_SECRET = os.environ.get("SHEET_SECRET", "").strip()
+DEC_TAB  = "Decisions"
+DEC_COLS = ["id", "t", "sym", "side", "signal", "mode", "score", "mult", "applied", "reason", "error", "qty",
+            "result", "cfg", "sector", "rid", "chart"]
+DEC_TEXT = ["id", "t", "signal", "reason", "error", "result", "cfg", "sector", "rid", "chart"]
 
 _data   = StockHistoricalDataClient(os.environ.get("ALPACA_API_KEY"), os.environ.get("ALPACA_SECRET_KEY"))
 _crypto = CryptoHistoricalDataClient(os.environ.get("ALPACA_API_KEY"), os.environ.get("ALPACA_SECRET_KEY"))
@@ -91,40 +99,140 @@ def level_decision(score, L, raw_qty, is_crypto):
     return (score >= L["min_score"] and q > 0), q
 
 
-# ---- decision history (shown on the dashboard; lives in memory, resets on restart) ----
+# ---- decision history (shown on the dashboard, saved to the Sheet) ----
 decisions = deque(maxlen=50)
+_dlock = threading.Lock()
 _recs = {}
 _charts = OrderedDict()          # chart id -> SVG text (built when the decision is made, sent only when asked for)
 _ids = itertools.count(1)
+_timers = {}
+_tlock = threading.Lock()
 
 
 def _key(d):
     return f'{d.get("ticker")}|{d.get("action")}|{d.get("bar_time")}'
 
 
+def _num(v):
+    try:
+        if v in ("", None):
+            return None
+        f = float(v)
+        return int(f) if f.is_integer() else f
+    except (TypeError, ValueError):
+        return None
+
+
+def _txt(v):
+    """Text from a Sheet cell; a number the Sheet turned into 12345.0 comes back as '12345'."""
+    if v is None:
+        return ""
+    if isinstance(v, float) and v.is_integer():
+        v = int(v)
+    return str(v)
+
+
+def _order(rec):
+    try:
+        return int(str(rec.get("id", "")).split("-")[0])
+    except ValueError:
+        return 0
+
+
+def _save_now(rec):
+    with _tlock:
+        _timers.pop(rec["id"], None)
+    row = {c: rec.get(c) for c in DEC_COLS if c != "chart"}
+    row["applied"] = int(bool(rec.get("applied")))
+    row["chart"] = _charts.get(str(rec.get("rid") or ""), "")
+    err = ""
+    for _ in (1, 2):
+        try:
+            r = requests.post(SHEET_URL, json={"secret": SHEET_SECRET, "tab": DEC_TAB, "head": DEC_COLS,
+                                               "text": DEC_TEXT, "row": row}, timeout=30)
+            if r.ok and r.json().get("ok"):
+                return
+            err = r.text[:150]
+        except Exception as e:
+            err = str(e)
+        time.sleep(3)
+    log.warning("AI decisions: could not save to the sheet (%s)", err)
+
+
+def _save_later(rec):
+    """Save a few seconds after the LAST change, so a decision and its updates arrive as one row, in order."""
+    if not SHEET_URL:
+        return
+    with _tlock:
+        old = _timers.pop(rec["id"], None)
+        if old:
+            old.cancel()
+        t = threading.Timer(5, _save_now, args=(rec,))
+        t.daemon = True
+        _timers[rec["id"]] = t
+        t.start()
+
+
+def _load():
+    """On startup, read the latest decisions (and their charts) back from the Sheet."""
+    if not SHEET_URL:
+        return
+    try:
+        rows = requests.get(SHEET_URL, params={"secret": SHEET_SECRET, "tab": DEC_TAB}, timeout=30).json()["rows"]
+    except Exception as e:
+        log.warning("AI decisions: could not load from the sheet (%s)", e)
+        return
+    loaded = []
+    for x in sorted((x for x in rows if x.get("id")), key=_order, reverse=True)[:decisions.maxlen]:
+        rec = {c: x.get(c, "") for c in DEC_COLS if c != "chart"}
+        for k in ("id", "t", "signal", "reason", "error", "result", "cfg", "sector", "rid"):
+            rec[k] = _txt(rec[k])
+        for k in ("score", "mult", "qty"):
+            rec[k] = _num(rec[k])
+        rec["applied"] = str(rec["applied"]).strip().lower() in ("1", "1.0", "true")
+        if rec["rid"] and x.get("chart"):
+            _charts[rec["rid"]] = str(x["chart"])
+        loaded.append(rec)
+    with _dlock:
+        have = {r["id"] for r in decisions}
+        merged = list(decisions) + [r for r in loaded if r["id"] not in have]
+        merged.sort(key=_order, reverse=True)
+        decisions.clear()
+        decisions.extend(merged[:decisions.maxlen])
+    log.info("AI decisions: loaded %d from the sheet", len(loaded))
+
+
+def init():
+    threading.Thread(target=_load, daemon=True, name="ai-load").start()
+
+
 def record(d, **kw):
     """Add one AI decision to the history."""
-    rec = dict(t=datetime.now(timezone.utc).strftime("%b %d %H:%M:%S"),
+    rec = dict(id=f"{int(time.time() * 1000)}-{next(_ids)}",
+               t=datetime.now(timezone.utc).strftime("%b %d %H:%M:%S"),
                sym=d.get("ticker", ""),
                side="LONG" if d.get("action") == "buy" else "SHORT",
                signal=d.get("signal", ""), mode=MODE,
                score=None, mult=None, applied=False, reason="", error="",
-               qty=None, result="pending", rid="",
+               qty=None, result="pending", rid="", sector="",
                cfg=f"{level()['name']} · min {tune['min_score']:g} · size x{tune['size']:g}"
                    + (f" · note: {tune['note']}" if tune["note"] else ""))
     rec.update(kw)
-    decisions.appendleft(rec)
+    with _dlock:
+        decisions.appendleft(rec)
     _recs[_key(d)] = rec
     if len(_recs) > 100:
         _recs.pop(next(iter(_recs)))
+    _save_later(rec)
     return rec
 
 
 def note(d, **kw):
-    """Update an existing decision (share count, final result)."""
+    """Update an existing decision (share count, final result, sector)."""
     rec = _recs.get(_key(d))
     if rec:
         rec.update(kw)
+        _save_later(rec)
 
 
 def get(d):
@@ -133,7 +241,7 @@ def get(d):
 
 
 def chart(rid):
-    """The mini chart for one decision (empty string if it is gone, e.g. after a restart)."""
+    """The mini chart for one decision (empty string if it is gone)."""
     return _charts.get(str(rid), "")
 
 
@@ -154,7 +262,7 @@ def _make_chart(d, bars):
         return ""
     if not svg:
         return ""
-    rid = str(next(_ids))
+    rid = f"{int(time.time() * 1000)}{next(_ids)}"      # digits only, unique across restarts
     _charts[rid] = svg
     while len(_charts) > 60:
         _charts.popitem(last=False)
