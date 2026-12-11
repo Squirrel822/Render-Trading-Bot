@@ -107,13 +107,28 @@ def opened(d, order, symbol, qty, price, sl):
     try:
         rec = ai_score.get(d)
         manual = rec.get("mode") == "skipped"
-        t = dict(id=str(order.id), status="open", opened_utc=_now(), closed_utc="", symbol=symbol,
-                 side="long" if d["action"] == "buy" else "short", qty=qty, entry=None, exit=None,
-                 pnl=None, r=None, score=rec.get("score"),
-                 preset="manual qty" if manual else ai_score.label(),
-                 signal=d.get("signal", ""), sl=sl, exit_reason="",
-                 ai_reason=str(rec.get("reason", ""))[:150]),
-                 sector=_etf(rec.get("sector", "")), sector_note=str(rec.get("sector", ""))[:150])
+        t = dict(
+    id=str(order.id),
+    status="open",
+    opened_utc=_now(),
+    closed_utc="",
+    symbol=symbol,
+    side="long" if d["action"] == "buy" else "short",
+    qty=qty,
+    entry=None,
+    exit=None,
+    pnl=None,
+    r=None,
+    score=rec.get("score"),
+    preset="manual qty" if manual else ai_score.label(),
+    signal=d.get("signal", ""),
+    sl=sl,
+    exit_reason="",
+    ai_reason=str(rec.get("reason", ""))[:150],
+    sector=_etf(rec.get("sector", "")),
+    sector_note=str(rec.get("sector", ""))[:150],
+)
+
         with _lock:
             trades[t["id"]] = t
         _push(t)
