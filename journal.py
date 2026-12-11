@@ -112,7 +112,7 @@ def opened(d, order, symbol, qty, price, sl):
                  pnl=None, r=None, score=rec.get("score"),
                  preset="manual qty" if manual else ai_score.label(),
                  signal=d.get("signal", ""), sl=sl, exit_reason="",
-                 ai_reason=str(rec.get("reason", ""))[:150])
+                 ai_reason=str(rec.get("reason", ""))[:150]),
                  sector=_etf(rec.get("sector", "")), sector_note=str(rec.get("sector", ""))[:150])
         with _lock:
             trades[t["id"]] = t
