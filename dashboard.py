@@ -456,7 +456,23 @@ def init(app, client):
                                       tune=ai_score.tune, ai_info=ai_score.info(),
                                       chart=journal.chart_svg(metric), metric=metric, levels=ai_score.LEVELS,
                                       by_preset=by_preset, by_score=by_score, recent=journal.recent(10))
+    @app.route("/notify", methods=["POST"])
+    @login_required
+    def notify_settings():
+        f = request.form
+        if f.get("mode"):
+            notify.set_mode(f["mode"])
+        if "mute" in f:
+            try:
+                notify.mute_for(float(f["mute"]))
+            except ValueError:
+                pass
+        if f.get("test"):
+            ok = notify.send_test()
+            log.info("Test notification %s", "sent" if ok else "FAILED, check the ntfy topic or push setup")
+        return redirect(url_for("settings"))
 
+    
     @app.route("/journal.xlsx")
     @login_required
     def journal_xlsx():
