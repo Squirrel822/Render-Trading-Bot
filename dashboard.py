@@ -182,7 +182,7 @@ function toggleChart(id,btn){
 <section class="panel"><h2>AI decisions</h2>
 <div class="aiinfo">{{ ai_info }}</div>
 {% if ai %}<div class="scroll"><table class="ai">
-<tr><th>Time (UTC)</th><th>Symbol</th><th>Side</th><th>AI score</th><th>Size</th><th>Shares</th><th>Result</th></tr>
+<tr><th>Time (UTC)</th><th>Symbol</th><th>Side</th><th>Sector Score</th><th>Size</th><th>Shares</th><th>Result</th></tr>
 {% for a in ai %}<tr class="main"><td class="mute">{{ a.t }}</td><td><b>{{ a.sym }}</b></td><td>{{ a.side }}</td>
 <td class="{{ 'up' if a.score is not none and a.score >= 7 else ('dn' if a.score is not none and a.score < 4 else '') }}">{% if a.score is not none %}{{ '%.1f'|format(a.score) }} / 10{% else %}–{% endif %}</td>
 <td>{% if a.mult is not none %}x{{ '%.2f'|format(a.mult) }}{% if not a.applied %} <span class="mute">(not applied)</span>{% endif %}{% else %}–{% endif %}</td>
@@ -255,7 +255,7 @@ SETTINGS = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 {% for L in levels %}<form method="post" action="/ai"><input type="hidden" name="preset" value="{{ L.key }}"><button class="{{ 'main' if tune.level == L.key else '' }}">{{ L.name }}</button></form>{% endfor %}
 </div>
 <div class="scroll" style="margin-top:12px"><table>
-<tr><th>Level</th><th>Risk averseness</th><th>Min AI score</th><th>Position size</th></tr>
+<tr><th>Level</th><th>Risk averseness</th><th>Min Sector Score</th><th>Position size</th></tr>
 {% for L in levels %}<tr><td>{{ L.name }}</td><td>{{ L.aversion }}</td><td>{{ '%g'|format(L.min_score) }}</td><td>x{{ '%.2f'|format(L.size) }}</td></tr>{% endfor %}
 </table></div>
 <form method="post" action="/ai" class="row" style="margin-top:12px">
@@ -348,9 +348,9 @@ SETTINGS = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 <div class="aiinfo">Each line is one setting. The x-axis is the trade number within that setting.</div>
 {% else %}<div class="empty">The chart appears once a setting has at least 2 closed trades.</div>{% endif %}
 {% if by_preset %}<h2 style="margin-top:14px">By setting</h2>{{ stats(by_preset, 'Setting') }}{% endif %}
-{% if by_score %}<h2 style="margin-top:14px">By AI score</h2>{{ stats(by_score, 'AI score') }}{% endif %}
+{% if by_score %}<h2 style="margin-top:14px">By Sector Score</h2>{{ stats(by_score, 'Sector Score') }}{% endif %}
 {% if recent %}<h2 style="margin-top:14px">Latest closed trades</h2><div class="scroll"><table>
-<tr><th>Closed (UTC)</th><th>Symbol</th><th>Side</th><th>AI score</th><th>Setting</th><th>Exit</th><th>P/L</th><th>R</th></tr>
+<tr><th>Closed (UTC)</th><th>Symbol</th><th>Side</th><th>Sector Score</th><th>Setting</th><th>Exit</th><th>P/L</th><th>R</th></tr>
 {% for t in recent %}<tr><td class="mute">{{ t.closed_utc }}</td><td><b>{{ t.symbol }}</b></td><td>{{ t.side }}</td>
 <td>{{ '%.1f'|format(t.score) if t.score is not none else '–' }}</td><td>{{ t.preset }}</td><td>{{ t.exit_reason }}</td>
 <td class="{{ 'up' if t.pnl >= 0 else 'dn' }}">{{ '{:+,.2f}'.format(t.pnl) }}</td>
