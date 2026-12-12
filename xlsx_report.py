@@ -14,6 +14,7 @@ from openpyxl.formatting.rule import CellIsRule, ColorScaleRule, DataBarRule
 from openpyxl.utils import get_column_letter
 import ai_score
 import sim
+import journal
 
 FONT = "Arial"
 COLORS = {"aggressive": "E4572E", "balanced": "F2A93B", "defensive": "17A398", "perfect": "5B7CFA"}
@@ -362,22 +363,37 @@ def _write_dashboard(ws, sigs, per_level, stats, live_key):
     sb.gapWidth = 60
     ws.add_chart(sb, "F33")
 
+def _write_trades(ws):
+    """Real trades (from journal.py) with the sector each one was sized by, plus a by-sector summary."""
+    ws.title = "Real trades"
+    ws.sheet_properties.tabColor = "17A398"
+    ws.sheet_view.showGridLines = False
+    ws["A1"] = "Real trades  ·  by sector"
+    ws["A1"].font = _f(True, 16, NAVY)
+    ws["A2"] = ("Sector = the sector ETF the stock was matched to when the trade was sized. The note shows that "
+                "ETF's recent move and whether the trade went with or against it.")
+    ws["A2"].font = _f(False, 10, MUTED)
 
-# ---------------- entry point ----------------
+
+
 def build():
     """The finished workbook as bytes."""
-    sim.reload()
-    sigs = [s for s in sim.snapshot()
-        if s.get("score") is not None and s.get("price") is not None and s.get("sl") is not None]
-    live_key = ai_score.tune["level"]
-    per_level = [_level_rows(sigs, L) for L in ai_score.LEVELS]
-    stats = [_stats(rows) for rows in per_level]
     wb = Workbook()
-    ws = wb.active
-    ws.title = "Main Dashboard"
-    _write_dashboard(ws, sigs, per_level, stats, live_key)
-    for L, rows, st in zip(ai_score.LEVELS, per_level, stats):
-        _write_level(wb, L, rows, st, L["key"] == live_key)
+    if sim.MODE == "off":
+        _write_trades(wb.active)                  # simulation switched off: real trades only
+    else:
+        sim.reload()
+        sigs = [s for s in sim.snapshot()
+                if s.get("score") is not None and s.get("price") is not None and s.get("sl") is not None]
+        live_key = ai_score.tune["level"]
+        per_level = [_level_rows(sigs, L) for L in ai_score.LEVELS]
+        stats = [_stats(rows) for rows in per_level]
+        ws = wb.active
+        ws.title = "Main Dashboard"
+        _write_dashboard(ws, sigs, per_level, stats, live_key)
+        for L, rows, st in zip(ai_score.LEVELS, per_level, stats):
+            _write_level(wb, L, rows, st, L["key"] == live_key)
+        _write_trades(wb.create_sheet("Real trades"))
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
