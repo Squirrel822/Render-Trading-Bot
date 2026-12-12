@@ -275,8 +275,8 @@ def info():
     return ("Sector Signals")
 
 # f"Mode: {MODE} · Level: {L['name']} (min score {tune['min_score']:g}, size x{tune['size']:g})"
-            f" · Model: {MODEL} · Gemini key: {'set' if GEMINI_KEY else 'MISSING'}"
-            f" · Fallback size: x{FALLBACK:g} · Thinking: {THINKING or 'default'} · Timeout: {TIMEOUT:g}s"
+            #f" · Model: {MODEL} · Gemini key: {'set' if GEMINI_KEY else 'MISSING'}"
+            #f" · Fallback size: x{FALLBACK:g} · Thinking: {THINKING or 'default'} · Timeout: {TIMEOUT:g}s"
 
 SYSTEM = """You grade chart setups for a rules-based trading system. Judge the price shape first. Ignore news, fundamentals and your opinion of the company.
 LONG pattern: a clear prior DOWNTREND (ideally steeper just before the box), then a tight sideways CONSOLIDATION (roughly flat top and bottom, several touches, price stays inside the range), then a bar breaking up out of it.
