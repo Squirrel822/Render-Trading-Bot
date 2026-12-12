@@ -190,7 +190,7 @@ function toggleChart(id,btn){
 <td>{{ a.result }}</td></tr>
 <tr><td colspan="7" class="why">{{ a.reason }}{% if a.error %} · error: {{ a.error }}{% endif %}
 {% if a.rid %}<div style="margin-top:6px"><button type="button" class="mini" onclick="toggleChart('{{ a.rid }}', this)">Show Image</button><div id="ch-{{ a.rid }}" hidden style="margin-top:8px"></div></div>{% endif %}</td></tr>{% endfor %}
-</table></div>{% else %}<div class="empty">No AI decisions yet. One appears here each time an entry signal arrives.</div>{% endif %}
+</table></div>{% else %}<div class="empty">No Sector decisions yet. One appears here each time an entry signal arrives.</div>{% endif %}
 </section>
 
 <section class="panel"><h2>Recent orders</h2>
@@ -204,7 +204,7 @@ function toggleChart(id,btn){
 <div class="feed">{% for t, lvl, msg in events %}<div class="{{ lvl }}"><time>{{ t }}</time>{{ msg }}</div>
 {% else %}<div class="empty">Nothing yet. Activity appears here when an alert arrives.</div>{% endfor %}</div>
 </section>
-<div class="mute">This page refreshes every 30 seconds. AI decisions are kept in memory and clear when the service restarts.</div>
+<div class="mute">This page refreshes every 30 seconds. Sector decisions are kept in memory and clear when the service restarts.</div>
 </div>
 <script>
 /* Quietly re-registers this phone for push every time the dashboard opens (needed after a Render restart). */
