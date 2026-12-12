@@ -179,7 +179,7 @@ function toggleChart(id,btn){
 </table></div>{% else %}<div class="empty">No open positions. The next signal will show up here.</div>{% endif %}
 </section>
 
-<section class="panel"><h2>AI decisions</h2>
+<section class="panel"><h2>Sector Decisions</h2>
 <div class="aiinfo">{{ ai_info }}</div>
 {% if ai %}<div class="scroll"><table class="ai">
 <tr><th>Time (UTC)</th><th>Symbol</th><th>Side</th><th>Sector Score</th><th>Size</th><th>Shares</th><th>Result</th></tr>
